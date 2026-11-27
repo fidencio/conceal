@@ -1,0 +1,69 @@
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: concealer-fixture
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: concealer-fixture
+  updateStrategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 0
+      maxUnavailable: 1
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: concealer-fixture
+    spec:
+      hostNetwork: true
+      dnsPolicy: Default
+      automountServiceAccountToken: false
+      nodeSelector:
+        kubernetes.io/arch: arm64
+        concealer-fixture: enabled
+      containers:
+        - name: launcher
+          image: localhost/concealer-fixture:0.0.0
+          imagePullPolicy: Never
+          env:
+            - name: TMPDIR
+              value: /scratch
+            - name: SCRATCH_SIZE
+              value: 1G
+          securityContext:
+            privileged: true
+            readOnlyRootFilesystem: true
+          resources:
+            requests:
+              cpu: "1"
+              memory: 1Gi
+              ephemeral-storage: 1Gi
+            limits:
+              memory: 1Gi
+              ephemeral-storage: 2Gi
+          volumeMounts:
+            - name: boot
+              mountPath: /var/lib/concealer-fixture
+              readOnly: true
+            - name: scratch
+              mountPath: /scratch
+          startupProbe:
+            exec:
+              command: ["/usr/local/bin/launch-concealer-fixture", "ready"]
+            failureThreshold: 45
+            periodSeconds: 2
+            timeoutSeconds: 3
+          readinessProbe:
+            exec:
+              command: ["/usr/local/bin/launch-concealer-fixture", "ready"]
+            periodSeconds: 5
+            timeoutSeconds: 3
+      volumes:
+        - name: boot
+          hostPath:
+            path: /var/lib/concealer-fixture
+            type: Directory
+        - name: scratch
+          emptyDir:
+            sizeLimit: 2Gi

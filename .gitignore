@@ -1,0 +1,6 @@
+/out/
+/work/
+*.test
+.DS_Store
+__pycache__/
+*.py[cod]

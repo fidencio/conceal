@@ -1,0 +1,117 @@
+{{- if hasKey .Values "qgsDirectory" -}}
+{{- fail "move qgsDirectory to tee.tdx.qgsDirectory" -}}
+{{- end -}}
+{{- $device := .Values.devices.kvmResourceName -}}
+{{- $tee := keys .Values.tee | first -}}
+{{- $profile := index .Values.tee $tee -}}
+{{- $resourcesForVM := list $profile.resourceName "conceal.io/worker-slot" $device -}}
+{{- if ne (len (uniq $resourcesForVM)) (len $resourcesForVM) -}}
+  {{- fail "Concealer slot, TEE capacity and device resource names must be distinct" -}}
+{{- end -}}
+{{- $resources := deepCopy .Values.resources -}}
+{{- $limits := get $resources "limits" | default dict -}}
+{{- $requests := get $resources "requests" | default dict -}}
+{{- range $resource := $resourcesForVM -}}
+{{- $_ := set $limits $resource 1 -}}
+{{- $_ := set $requests $resource 1 -}}
+{{- end -}}
+{{- $_ := set $resources "limits" $limits -}}
+{{- $_ := set $resources "requests" $requests -}}
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: {{ .Release.Name }}
+  labels:
+    app.kubernetes.io/name: concealer
+    app.kubernetes.io/instance: {{ .Release.Name }}
+spec:
+  minReadySeconds: 10
+  updateStrategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 1
+      maxSurge: 0
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: concealer
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: concealer
+        app.kubernetes.io/instance: {{ .Release.Name }}
+    spec:
+      restartPolicy: Always
+      terminationGracePeriodSeconds: 45
+      hostNetwork: true
+      dnsPolicy: Default
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        fsGroup: 65532
+        {{- with .Values.devices.supplementalGroups }}
+        supplementalGroups:
+          {{- toYaml . | nindent 10 }}
+        {{- end }}
+      runtimeClassName: {{ .Values.runtimeClassName | quote }}
+      nodeSelector:
+        {{- toYaml .Values.nodeSelector | nindent 8 }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: concealer
+          image: {{ required "image is required" .Values.image | quote }}
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+          resources:
+            {{- toYaml $resources | nindent 12 }}
+          readinessProbe:
+            exec:
+              command: ["/usr/local/bin/concealer", "probe"]
+            periodSeconds: 5
+            timeoutSeconds: 4
+          volumeMounts:
+            - name: settings
+              mountPath: /etc/conceal
+              readOnly: true
+            - name: scratch
+              mountPath: /scratch
+            - name: worker-lock
+              mountPath: /run/concealer-worker.lock
+              readOnly: true
+            {{- with .Values.tee.tdx }}
+            - name: qgs
+              mountPath: /run/tdx-qgs
+              readOnly: true
+            {{- end }}
+      volumes:
+        - name: settings
+          configMap:
+            name: {{ include "concealer.configName" . }}
+        - name: scratch
+          emptyDir: {}
+        - name: worker-lock
+          hostPath:
+            path: /var/lib/concealer-worker.lock
+            type: FileOrCreate
+        {{- with .Values.tee.tdx }}
+        - name: qgs
+          hostPath:
+            path: {{ .qgsDirectory | quote }}
+            type: Directory
+        {{- end }}

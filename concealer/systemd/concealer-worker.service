@@ -1,0 +1,23 @@
+[Unit]
+Description=Concealer HTTPS worker
+DefaultDependencies=no
+Requires=concealer-network.service concealer-scratch.service
+Wants=concealer-attest.service
+After=concealer-network.service concealer-scratch.service concealer-attest.service
+Before=shutdown.target
+Conflicts=shutdown.target
+StartLimitIntervalSec=0
+
+[Service]
+LimitCORE=0
+Type=exec
+UMask=0077
+ExecStartPre=/usr/bin/concealer-init wait-attest
+ExecStart=/usr/bin/concealer-init worker
+Restart=on-failure
+RestartSec=5s
+RestartSteps=5
+RestartMaxDelaySec=1min
+StandardOutput=tty
+StandardError=inherit
+TTYPath=/dev/console

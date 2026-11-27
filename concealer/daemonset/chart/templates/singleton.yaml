@@ -1,0 +1,56 @@
+{{- $name := printf "concealer-singleton-%s" (printf "%s/%s" .Release.Namespace .Release.Name | sha256sum | trunc 16) -}}
+{{- if .Values.singleton.manageNodeFeatureRule }}
+apiVersion: nfd.k8s-sigs.io/v1alpha1
+kind: NodeFeatureRule
+metadata:
+  name: {{ $name }}
+spec:
+  rules:
+    - name: concealer.worker-slot
+      extendedResources:
+        conceal.io/worker-slot: "1"
+      matchAny:
+        - matchFeatures:
+            - feature: cpu.security
+              matchExpressions:
+                tdx.enabled: {op: Exists}
+        - matchFeatures:
+            - feature: cpu.security
+              matchExpressions:
+                sev.snp.enabled: {op: Exists}
+---
+{{- end }}
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ $name }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE"]
+        resources: ["pods"]
+        scope: Namespaced
+  matchConditions:
+    - name: concealer-runtimeclass
+      expression: 'has(object.spec.runtimeClassName) && object.spec.runtimeClassName == {{ .Values.runtimeClassName | quote }}'
+  validations:
+    - expression: '!has(object.spec.nodeName) || object.spec.nodeName == ""'
+      message: Concealer pods must be scheduled by Kubernetes.
+    - expression: '!has(object.spec.schedulerName) || object.spec.schedulerName == "default-scheduler"'
+      message: Concealer pods must use the default scheduler.
+    - expression: >-
+        object.spec.containers.exists(c, has(c.resources) &&
+          has(c.resources.requests) && "conceal.io/worker-slot" in c.resources.requests &&
+          quantity(c.resources.requests["conceal.io/worker-slot"]).compareTo(quantity("1")) == 0)
+      message: Concealer pods must request one conceal.io/worker-slot.
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ $name }}
+spec:
+  policyName: {{ $name }}
+  validationActions: [Deny]

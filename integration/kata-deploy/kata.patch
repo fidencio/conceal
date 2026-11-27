@@ -1,0 +1,1644 @@
+diff --git a/docs/how-to/conceal-snapshotter.md b/docs/how-to/conceal-snapshotter.md
+new file mode 100644
+index 000000000..05722947c
+--- /dev/null
++++ b/docs/how-to/conceal-snapshotter.md
+@@ -0,0 +1,90 @@
++# Conceal snapshotter with kata-deploy Jobs
++
++The experimental integration uses stock containerd 2.3 or later on a kubeadm
++node. Enable `snapshotter.setup: [conceal]` and supply `snapshotter.conceal` in
++Job deployment mode. DaemonSet installer mode is rejected. The ordinary
++Concealer application can run in a DaemonSet; its lifecycle is independent of
++the installer Job.
++
++Each installation stages the Conceal binary from a digest-pinned node image
++into its own installation directory. The node image must support
++`-cri-image-router-config` and `-node-readiness-config`. Credentials are existing
++host files; do not put private keys in chart values. Host `/usr/bin/kubectl`
++and `/etc/kubernetes/kubelet.conf` are required for own-node gate updates.
++
++```yaml
++deploymentMode: job
++env:
++  multiInstallSuffix: team-a
++snapshotter:
++  setup: [conceal]
++  conceal:
++    image: quay.io/example/conceal@sha256:<node-image-digest>
++    dataDir: /var/lib/conceal-team-a
++    credentialsDir: /etc/conceal-team-a
++    kubeletConfigDir: /var/lib/kubelet
++    workerURL: https://127.0.0.1:35802/prepare
++    containerdSocket: /run/containerd/containerd.sock
++    nativeSnapshotter: overlayfs
++```
++
++Map the dependent shim or custom runtime's `containerd.snapshotter` to
++`conceal`. kata-deploy resolves it to `conceal-team-a` in both the runtime and
++CRI image plugin configuration. Its RuntimeClass requires
++`katacontainers.io/conceal-team-a-ready=true`. User node selectors cannot
++replace this required value. Suffixes are DNS labels of at most 32 characters.
++Each installation must have its own data directory and credential configuration.
++
++The Concealer's bootstrap RuntimeClass must use the ordinary containerd image
++path, for example overlayfs or EROFS, with a compatible ordinary Kata guest.
++It must not map to Conceal or require Conceal's ready label. Kata's host VMM
++accesses KVM; the application needs neither a KVM device plugin nor a host KVM
++mount. The current lab's embedded Conceal-only guest policy does not permit
++ordinary images: adding a RuntimeClass alone does not remove that restriction.
++
++## Shared image endpoint and ownership
++
++Kubelet has one image-service endpoint. A shared router reads containerd's
++runtime-handler mappings and dispatches image pulls to the matching
++installation. Native and bootstrap pulls continue to containerd. A missing
++Conceal backend fails closed. Requests for the same image reference are
++serialized across backends because containerd image metadata is shared.
++
++The registry, ownership state and router binary live under
++`/var/lib/kata-conceal-deploy`. Each install owns its proxy registration, two
++host services, readiness service, cache and sockets. Removing installation A
++keeps B's registration and the router. The final removal restores the original
++kubelet image endpoint and the feature gate field owned by this integration.
++Persistent image data and credentials are retained.
++
++The first installation pins the shared protocol-v1 router binary until the last
++owner is removed. Replacing per-install images does not silently replace this
++node-wide binary. Coordinated router upgrades need a separate migration.
++Installations must agree on native containerd and kubelet configuration.
++
++Keep the `snapshotter.conceal` settings block while removing Conceal from
++`snapshotter.setup` and its runtime mappings. That lets the next Job restore
++owned settings and retire services. Deleting the settings before cleanup is
++rejected rather than leaving kubelet pointed at a removed endpoint.
++
++## Scheduling gate
++
++Before changing artifacts or runtime configuration, installation stops its
++monitor and removes its ready label through a bounded host operation. The
++per-node Job retains its tokenless design. The monitor starts after the CRI
++stage completes and opens the label only when the node is Ready, the snapshotter
++serves RPCs, the image sockets are reachable, containerd has the scoped runtime
++mapping, and the worker answers a TLS-verified `/readyz` request after fresh
++Trustee authorization. A liveness-only `/healthz` response is insufficient.
++
++Failure and shutdown remove the label. RuntimeClass scheduling gates do not
++terminate running workloads. Detection is polled; this is not instantaneous
++revocation. API outages can delay label removal, so existing Kubernetes
++node-health handling still matters. Trustee remains responsible for
++cryptographic authorization. A label, role name or supplied InitData copy does
++not establish a VM's identity.
++
++Local validation covers router isolation and concurrency, readiness patching,
++worker authorization, ownership conflicts, kubelet restoration and chart
++rendering. Native amd64 image builds and TDX cold/warm paths remain separate
++hardware validation steps.
+diff --git a/tools/packaging/kata-deploy/binary/src/artifacts/conceal.rs b/tools/packaging/kata-deploy/binary/src/artifacts/conceal.rs
+new file mode 100644
+index 000000000..3dcefa57d
+--- /dev/null
++++ b/tools/packaging/kata-deploy/binary/src/artifacts/conceal.rs
+@@ -0,0 +1,847 @@
++// Copyright (c) 2026 Kata Containers community
++//
++// SPDX-License-Identifier: Apache-2.0
++
++//! Job-mode host services for the Conceal proxy snapshotter and CRI image API.
++use crate::{config::Config, utils};
++use anyhow::{ensure, Context, Result};
++use serde::{Deserialize, Serialize};
++use serde_yaml::{Mapping, Value};
++use std::collections::BTreeMap;
++use std::fs;
++use std::io::Write;
++use std::os::unix::fs::{MetadataExt, PermissionsExt};
++use std::path::{Path, PathBuf};
++use std::time::{Duration, SystemTime, UNIX_EPOCH};
++
++const ROUTER_SOCKET: &str = "/run/kata-conceal/router/images.sock";
++const IMAGE_ENDPOINT: &str = "unix:///run/kata-conceal/router/images.sock";
++const COORDINATOR: &str = "/var/lib/kata-conceal-deploy";
++const ROUTER_UNIT: &str = "kata-conceal-images-router";
++const FEATURE: &str = "RuntimeClassInImageCriApi";
++const KUBELET_CONFIG: &str = "/conceal-kubelet/config.yaml";
++
++pub fn name(config: &Config) -> String {
++    match config.multi_install_suffix.as_deref() {
++        Some(suffix) if !suffix.is_empty() => format!("conceal-{suffix}"),
++        _ => "conceal".into(),
++    }
++}
++
++pub fn snapshot_socket(config: &Config) -> String {
++    format!(
++        "/run/kata-conceal/{}/snapshotter/snapshotter.sock",
++        name(config)
++    )
++}
++
++fn image_socket(config: &Config) -> String {
++    format!("/run/kata-conceal/{}/images/images.sock", name(config))
++}
++
++pub fn ready_label(config: &Config) -> String {
++    format!("katacontainers.io/{}-ready", name(config))
++}
++
++fn unit_names(config: &Config) -> [String; 2] {
++    [
++        format!("kata-{}-snapshotter", name(config)),
++        format!("kata-{}-images", name(config)),
++    ]
++}
++
++fn binary(config: &Config) -> PathBuf {
++    Path::new(&config.host_install_dir).join("conceal-node/bin/conceal")
++}
++
++#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
++#[serde(rename_all = "camelCase", deny_unknown_fields)]
++pub struct Settings {
++    pub data_dir: String,
++    pub credentials_dir: String,
++    pub kubelet_config_dir: String,
++    #[serde(rename = "workerURL")]
++    pub worker_url: String,
++    pub containerd_socket: String,
++    pub native_snapshotter: String,
++    pub layer_parallelism: Option<usize>,
++}
++
++pub fn requested(config: &Config) -> bool {
++    config
++        .experimental_setup_snapshotter
++        .as_ref()
++        .is_some_and(|values| values.iter().any(|v| v == "conceal"))
++}
++
++pub fn validate_config(config: &Config) -> Result<()> {
++    if let Some(settings) = &config.conceal {
++        settings.validate()?;
++        ensure!(
++            clean_path(&config.host_install_dir),
++            "Conceal installation directory must be a clean absolute path"
++        );
++    }
++    ensure!(
++        !requested(config) || config.conceal.is_some(),
++        "snapshotter setup conceal requires snapshotter.conceal configuration"
++    );
++    let mapped = config
++        .snapshotter_handler_mapping_for_arch
++        .as_ref()
++        .is_some_and(|m| {
++            m.split(',').any(|entry| {
++                entry
++                    .split_once(':')
++                    .is_some_and(|(_, value)| value.trim() == "conceal")
++            })
++        })
++        || config
++            .custom_runtimes
++            .iter()
++            .any(|r| r.containerd_snapshotter.as_deref() == Some("conceal"));
++    ensure!(
++        !mapped || requested(config),
++        "a conceal runtime requires snapshotter.setup to include conceal"
++    );
++    if requested(config) {
++        let suffix = config.multi_install_suffix.as_deref().unwrap_or_default();
++        ensure!(
++            suffix.len() <= 32
++                && (suffix.is_empty()
++                    || regex::Regex::new(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?$")?.is_match(suffix)),
++            "Conceal installation suffix must be a DNS label of at most 32 characters"
++        );
++    }
++    Ok(())
++}
++
++fn clean_path(value: &str) -> bool {
++    Path::new(value).is_absolute()
++        && value.len() > 1
++        && value
++            .bytes()
++            .all(|c| c.is_ascii_alphanumeric() || b"/._-".contains(&c))
++        && !value.ends_with('/')
++        && !value.contains("//")
++        && !value.split('/').any(|part| part == "." || part == "..")
++}
++
++impl Settings {
++    fn validate(&self) -> Result<()> {
++        for value in [
++            &self.data_dir,
++            &self.credentials_dir,
++            &self.kubelet_config_dir,
++            &self.containerd_socket,
++        ] {
++            ensure!(
++                clean_path(value),
++                "Conceal paths must be clean absolute paths without systemd substitutions"
++            );
++        }
++        ensure!(
++            Path::new(&self.data_dir).parent() == Some(Path::new("/var/lib")),
++            "Conceal dataDir must be directly under /var/lib"
++        );
++        ensure!(
++            self.data_dir != COORDINATOR,
++            "Conceal dataDir is reserved for shared deployment state"
++        );
++        ensure!(
++            regex::Regex::new(r"^https://127\.0\.0\.1:[0-9]{1,5}/prepare$")?
++                .is_match(&self.worker_url),
++            "Conceal workerURL must be the node-local HTTPS /prepare endpoint"
++        );
++        let port = self
++            .worker_url
++            .strip_prefix("https://127.0.0.1:")
++            .unwrap_or_default()
++            .strip_suffix("/prepare")
++            .unwrap_or_default()
++            .parse::<u16>()?;
++        ensure!(port != 0, "Conceal worker port must be nonzero");
++        ensure!(
++            !self.native_snapshotter.is_empty()
++                && !self.native_snapshotter.starts_with("conceal")
++                && self
++                    .native_snapshotter
++                    .bytes()
++                    .all(|c| c.is_ascii_alphanumeric() || b"_.-".contains(&c)),
++            "invalid Conceal nativeSnapshotter"
++        );
++        ensure!(
++            (1..=128).contains(&self.layer_parallelism.unwrap_or(1)),
++            "Conceal layerParallelism must be between 1 and 128"
++        );
++        Ok(())
++    }
++
++    fn units(&self, config: &Config) -> [String; 2] {
++        let instance = name(config);
++        let executable = binary(config);
++        let executable = executable.display();
++        let snapshot = snapshot_socket(config);
++        let images = image_socket(config);
++        let shared = format!("[Unit]\nDescription=Kata Conceal {{role}}\n{{order}}\n[Service]\nType=simple\nUser=root\nUMask=0077\nRuntimeDirectory=kata-conceal/{instance}/{{role}}\nRuntimeDirectoryMode=0700\nStateDirectory={}\nStateDirectoryMode=0700\nEnvironment=NO_PROXY=127.0.0.1,localhost,::1\nEnvironment=no_proxy=127.0.0.1,localhost,::1\nExecStart={executable} -root {} {{args}}\nRestart=on-failure\nRestartSec=2\nTimeoutStopSec=30\n\n[Install]\nWantedBy=multi-user.target\n", Path::new(&self.data_dir).file_name().unwrap().to_string_lossy(), self.data_dir);
++        let snapshot = shared
++            .replace("{role}", "snapshotter")
++            .replace(
++                "{order}",
++                "Before=containerd.service kubelet.service\nAfter=network.target",
++            )
++            .replace("{args}", &format!("-socket {snapshot}"));
++        let credentials = &self.credentials_dir;
++        let layer_args = self
++            .layer_parallelism
++            .map(|slots| format!(" -cri-layer-parallelism {slots}"))
++            .unwrap_or_default();
++        let images = shared.replace("{role}", "images")
++            .replace("{order}", "After=network.target containerd.service\nBefore=kubelet.service")
++            .replace("{args}", &format!("-cri-image-socket {images} -containerd-socket {} -snapshotter {instance} -native-snapshotter {} -prepare-url {} -prepare-ca {credentials}/worker-ca.crt -prepare-client-cert {credentials}/client.crt -prepare-client-key {credentials}/client.key -worker-public-key {credentials}/worker.pub{layer_args}", self.containerd_socket, self.native_snapshotter, self.worker_url));
++        [snapshot, images]
++    }
++}
++
++fn key(name: &str) -> Value {
++    Value::String(name.to_owned())
++}
++
++#[derive(Clone, Debug, Serialize, Deserialize)]
++struct Before {
++    endpoint: Option<Value>,
++    feature: Option<Value>,
++    had_features: bool,
++}
++
++fn before(document: &Mapping) -> Result<Before> {
++    ensure!(
++        document.get(key("kind")).and_then(Value::as_str) == Some("KubeletConfiguration"),
++        "expected a kubeadm KubeletConfiguration"
++    );
++    let features = document.get(key("featureGates"));
++    ensure!(
++        features.is_none_or(Value::is_mapping),
++        "kubelet featureGates is not a map"
++    );
++    Ok(Before {
++        endpoint: document.get(key("imageServiceEndpoint")).cloned(),
++        feature: features
++            .and_then(Value::as_mapping)
++            .and_then(|v| v.get(key(FEATURE)))
++            .cloned(),
++        had_features: features.is_some(),
++    })
++}
++
++fn edit_kubelet(document: &mut Mapping, original: &Before, activate: bool) -> Result<()> {
++    let current = before(document)?;
++    ensure!(
++        current.endpoint == original.endpoint || current.endpoint == Some(key(IMAGE_ENDPOINT)),
++        "kubelet imageServiceEndpoint changed outside kata-deploy"
++    );
++    if activate {
++        document.insert(key("imageServiceEndpoint"), key(IMAGE_ENDPOINT));
++        let features = document
++            .entry(key("featureGates"))
++            .or_insert_with(|| Value::Mapping(Mapping::new()));
++        features
++            .as_mapping_mut()
++            .unwrap()
++            .insert(key(FEATURE), Value::Bool(true));
++    } else {
++        match &original.endpoint {
++            Some(value) => {
++                document.insert(key("imageServiceEndpoint"), value.clone());
++            }
++            None => {
++                document.remove(key("imageServiceEndpoint"));
++            }
++        }
++        if let Some(features) = document
++            .get_mut(key("featureGates"))
++            .and_then(Value::as_mapping_mut)
++        {
++            if features.get(key(FEATURE)) == Some(&Value::Bool(true)) {
++                match &original.feature {
++                    Some(value) => {
++                        features.insert(key(FEATURE), value.clone());
++                    }
++                    None => {
++                        features.remove(key(FEATURE));
++                    }
++                }
++            }
++            if features.is_empty() && !original.had_features {
++                document.remove(key("featureGates"));
++            }
++        }
++    }
++    Ok(())
++}
++
++#[derive(Serialize, Deserialize)]
++struct Ownership {
++    settings: Settings,
++}
++
++#[derive(Clone, Debug, Serialize, Deserialize)]
++struct Member {
++    owner: String,
++    data_dir: String,
++    image_socket: String,
++}
++
++#[derive(Serialize, Deserialize)]
++struct Coordinator {
++    version: u32,
++    containerd_socket: String,
++    native_snapshotter: String,
++    kubelet_config_dir: String,
++    kubelet: Before,
++    members: BTreeMap<String, Member>,
++}
++
++impl Coordinator {
++    fn register(&mut self, config: &Config, settings: &Settings) -> Result<()> {
++        ensure!(
++            self.version == 1,
++            "unsupported Conceal router ownership version"
++        );
++        ensure!(
++            self.containerd_socket == settings.containerd_socket
++                && self.native_snapshotter == settings.native_snapshotter
++                && self.kubelet_config_dir == settings.kubelet_config_dir,
++            "Conceal installations must agree on native containerd and kubelet configuration"
++        );
++        let instance = name(config);
++        if let Some(member) = self.members.get(&instance) {
++            ensure!(
++                member.owner == config.host_install_dir,
++                "Conceal instance is owned by a different installation"
++            );
++        }
++        ensure!(
++            !self
++                .members
++                .iter()
++                .any(|(key, value)| key != &instance && value.data_dir == settings.data_dir),
++            "Conceal installations must have separate data directories"
++        );
++        self.members.insert(
++            instance,
++            Member {
++                owner: config.host_install_dir.clone(),
++                data_dir: settings.data_dir.clone(),
++                image_socket: image_socket(config),
++            },
++        );
++        Ok(())
++    }
++}
++
++fn coordinator_path() -> PathBuf {
++    Path::new(COORDINATOR).join("ownership.json")
++}
++
++fn save_coordinator(state: &Coordinator) -> Result<()> {
++    // Ownership is persisted first so an interrupted install can be retried.
++    atomic_write(&coordinator_path(), &serde_json::to_vec(state)?)?;
++    let routes: BTreeMap<_, _> = state
++        .members
++        .iter()
++        .map(|(name, member)| (name, &member.image_socket))
++        .collect();
++    atomic_write(
++        &Path::new(COORDINATOR).join("routes.json"),
++        &serde_json::to_vec(&serde_json::json!({"version": 1, "routes": routes}))?,
++    )?;
++    Ok(())
++}
++
++fn monitor_config(config: &Config, settings: &Settings) -> serde_json::Value {
++    serde_json::json!({"node": config.node_name, "label": ready_label(config),
++        "snapshotter": name(config), "snapshotSocket": snapshot_socket(config),
++        "imageSocket": image_socket(config), "routerSocket": ROUTER_SOCKET,
++        "containerdSocket": settings.containerd_socket, "workerURL": settings.worker_url,
++        "credentialsDir": settings.credentials_dir})
++}
++
++fn monitor_unit(config: &Config) -> String {
++    let executable = binary(config);
++    let executable = executable.display();
++    let settings = Path::new(&config.host_install_dir).join("conceal-readiness.json");
++    let settings = settings.display();
++    format!("[Unit]\nDescription=Kata Conceal readiness for {}\nAfter=containerd.service kubelet.service\n[Service]\nType=simple\nUser=root\nUMask=0077\nEnvironment=NO_PROXY=127.0.0.1,localhost,::1\nEnvironment=no_proxy=127.0.0.1,localhost,::1\nExecStart={executable} -node-readiness-config {settings}\nExecStopPost={executable} -node-readiness-config {settings} -node-readiness-close\nRestart=always\nRestartSec=2\nTimeoutStopSec=30\n[Install]\nWantedBy=multi-user.target\n", name(config))
++}
++
++pub async fn close_gate(config: &Config) -> Result<()> {
++    if config.conceal.is_none() && !marker(config).exists() {
++        return Ok(());
++    }
++    let settings = config
++        .conceal
++        .as_ref()
++        .context("retain Conceal settings until decommissioning completes")?;
++    let monitor = format!("kata-{}-readiness", name(config));
++    if unit_path(&monitor).exists() {
++        ensure!(
++            fs::read_to_string(unit_path(&monitor))? == monitor_unit(config),
++            "Conceal readiness service is unowned or modified"
++        );
++        utils::host_systemctl(&["stop", &monitor]).await?;
++    }
++    let executable = binary(config);
++    if !executable.exists() {
++        fs::create_dir_all(
++            executable
++                .parent()
++                .context("missing Conceal binary parent")?,
++        )?;
++        atomic_write(&executable, &fs::read("/conceal-binaries/conceal")?)?;
++        fs::set_permissions(&executable, fs::Permissions::from_mode(0o755))?;
++    }
++    let readiness = Path::new(&config.host_install_dir).join("conceal-readiness.json");
++    atomic_write(
++        &readiness,
++        &serde_json::to_vec(&monitor_config(config, settings))?,
++    )?;
++    // Per-node installation Jobs have no Kubernetes token. Run this bounded
++    // operation on the host using kubelet's own-node credentials, as the monitor does.
++    let closer = format!("kata-{}-gate-close", name(config));
++    let content = format!("[Unit]\nDescription=Close Conceal scheduling gate\n[Service]\nType=oneshot\nExecStart={} -node-readiness-config {} -node-readiness-close\nTimeoutStartSec=20\n", executable.display(), readiness.display());
++    if unit_path(&closer).exists() {
++        ensure!(
++            fs::read_to_string(unit_path(&closer))? == content,
++            "Conceal gate-close service is unowned or modified"
++        );
++    }
++    atomic_write(&unit_path(&closer), content.as_bytes())?;
++    utils::host_systemctl(&["daemon-reload"]).await?;
++    utils::restart_host_oneshot(&closer).await?;
++    Ok(())
++}
++
++pub async fn start_readiness(config: &Config) -> Result<()> {
++    if requested(config) {
++        let monitor = format!("kata-{}-readiness", name(config));
++        utils::host_systemctl(&["enable", &monitor]).await?;
++        utils::host_systemctl(&["restart", &monitor]).await?;
++    }
++    Ok(())
++}
++
++fn router_unit(state: &Coordinator) -> String {
++    format!("[Unit]\nDescription=Kata Conceal image service router\nAfter=containerd.service\nBefore=kubelet.service\n[Service]\nType=simple\nUser=root\nUMask=0077\nRuntimeDirectory=kata-conceal/router\nRuntimeDirectoryMode=0700\nExecStart={COORDINATOR}/bin/conceal -cri-image-router-config {COORDINATOR}/routes.json -cri-image-socket {ROUTER_SOCKET} -containerd-socket {} -native-snapshotter {}\nRestart=always\nRestartSec=2\n[Install]\nWantedBy=multi-user.target\n", state.containerd_socket, state.native_snapshotter)
++}
++
++fn marker(config: &Config) -> PathBuf {
++    Path::new(&config.host_install_dir).join("conceal-owner.json")
++}
++fn unit_path(name: &str) -> PathBuf {
++    PathBuf::from(format!("/etc/systemd/system/{name}.service"))
++}
++
++fn atomic_write(path: &Path, content: &[u8]) -> Result<bool> {
++    if fs::read(path).is_ok_and(|bytes| bytes == content) {
++        return Ok(false);
++    }
++    let permissions = fs::metadata(path)
++        .map(|m| m.permissions())
++        .unwrap_or_else(|_| fs::Permissions::from_mode(0o600));
++    let temporary = path.with_extension(format!(
++        "kata-conceal-{}",
++        SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
++    ));
++    let result = (|| -> Result<()> {
++        let mut file = fs::OpenOptions::new()
++            .write(true)
++            .create_new(true)
++            .open(&temporary)?;
++        file.set_permissions(permissions)?;
++        file.write_all(content)?;
++        file.sync_all()?;
++        fs::rename(&temporary, path)?;
++        Ok(())
++    })();
++    if result.is_err() {
++        let _ = fs::remove_file(&temporary);
++    }
++    result?;
++    Ok(true)
++}
++
++fn verify_units(config: &Config, settings: &Settings) -> Result<()> {
++    for (name, expected) in unit_names(config).iter().zip(settings.units(config)) {
++        if unit_path(name).exists() {
++            ensure!(
++                fs::read_to_string(unit_path(name))? == expected,
++                "refusing to overwrite an unowned or modified {name}.service"
++            );
++        }
++    }
++    Ok(())
++}
++
++pub async fn validate_host(config: &Config, runtime: &str, staged: bool) -> Result<()> {
++    ensure!(staged, "Conceal requires Job deployment mode");
++    ensure!(
++        runtime == "containerd",
++        "Conceal currently supports standalone containerd with kubeadm"
++    );
++    let version = config.resolve_container_runtime_version().await?;
++    let numbers: Vec<_> = version
++        .trim_start_matches("containerd://")
++        .split('.')
++        .collect();
++    ensure!(
++        numbers.len() >= 2
++            && (numbers[0].parse::<u32>()? > 2
++                || numbers[0] == "2" && numbers[1].parse::<u32>()? >= 3),
++        "Conceal requires containerd 2.3 or later"
++    );
++    for name in ["worker-ca.crt", "client.crt", "client.key", "worker.pub"] {
++        ensure!(
++            Path::new("/conceal-credentials").join(name).is_file(),
++            "missing Conceal node credential {name}"
++        );
++    }
++    let private = fs::metadata("/conceal-credentials/client.key")?;
++    ensure!(
++        private.uid() == 0 && private.mode() & 0o077 == 0,
++        "Conceal client key must be root-owned and private"
++    );
++    ensure!(
++        Path::new("/host-usr/bin/kubectl").is_file(),
++        "Conceal readiness requires host /usr/bin/kubectl"
++    );
++    let help = std::process::Command::new("/conceal-binaries/conceal")
++        .arg("-help")
++        .output()
++        .context("run the staged Conceal node binary")?;
++    ensure!(
++        String::from_utf8_lossy(&help.stderr).contains("-cri-image-router-config")
++            && String::from_utf8_lossy(&help.stderr).contains("-node-readiness-config"),
++        "Conceal node payload does not support the multi-install image router"
++    );
++    let document: Mapping = serde_yaml::from_slice(&fs::read(KUBELET_CONFIG)?)?;
++    before(&document)?;
++    Ok(())
++}
++
++pub async fn install(config: &Config) -> Result<()> {
++    let settings = config
++        .conceal
++        .as_ref()
++        .context("missing Conceal configuration")?;
++    let path = marker(config);
++    if path.exists() {
++        let owned: Ownership = serde_json::from_slice(&fs::read(&path)?)?;
++        ensure!(
++            &owned.settings == settings,
++            "decommission Conceal before changing its host configuration"
++        );
++        verify_units(config, settings)?;
++    } else {
++        ensure!(
++            unit_names(config)
++                .iter()
++                .all(|name| !unit_path(name).exists()),
++            "Conceal service names are already owned outside this installation"
++        );
++    }
++    let mut state: Coordinator = if coordinator_path().exists() {
++        serde_json::from_slice(&fs::read(coordinator_path())?)?
++    } else {
++        ensure!(
++            !unit_path(ROUTER_UNIT).exists(),
++            "Conceal router service is owned outside kata-deploy"
++        );
++        let document: Mapping = serde_yaml::from_slice(&fs::read(KUBELET_CONFIG)?)?;
++        let original = before(&document)?;
++        ensure!(
++            original.endpoint.as_ref().is_none_or(
++                |v| v.as_str() == Some(&format!("unix://{}", settings.containerd_socket))
++            ),
++            "refusing to replace another image-service wrapper"
++        );
++        Coordinator {
++            version: 1,
++            containerd_socket: settings.containerd_socket.clone(),
++            native_snapshotter: settings.native_snapshotter.clone(),
++            kubelet_config_dir: settings.kubelet_config_dir.clone(),
++            kubelet: original,
++            members: BTreeMap::new(),
++        }
++    };
++    state.register(config, settings)?;
++    let monitor = format!("kata-{}-readiness", name(config));
++    if unit_path(&monitor).exists() {
++        ensure!(
++            path.exists() && fs::read_to_string(unit_path(&monitor))? == monitor_unit(config),
++            "Conceal readiness service is unowned or modified"
++        );
++    }
++    let router = router_unit(&state);
++    if unit_path(ROUTER_UNIT).exists() {
++        ensure!(
++            fs::read_to_string(unit_path(ROUTER_UNIT))? == router,
++            "Conceal router service was modified outside kata-deploy"
++        );
++    }
++    fs::create_dir_all(
++        binary(config)
++            .parent()
++            .context("missing Conceal binary parent")?,
++    )?;
++    atomic_write(&binary(config), &fs::read("/conceal-binaries/conceal")?)?;
++    fs::set_permissions(binary(config), fs::Permissions::from_mode(0o755))?;
++    fs::create_dir_all(Path::new(COORDINATOR).join("bin"))?;
++    // The node-wide router must survive removal of whichever install created it.
++    // Keep its protocol-v1 binary until the last owner leaves.
++    let router_binary = Path::new(COORDINATOR).join("bin/conceal");
++    if !router_binary.exists() {
++        atomic_write(&router_binary, &fs::read(binary(config))?)?;
++        fs::set_permissions(&router_binary, fs::Permissions::from_mode(0o755))?;
++    }
++    atomic_write(
++        &path,
++        &serde_json::to_vec(&Ownership {
++            settings: settings.clone(),
++        })?,
++    )?;
++    save_coordinator(&state)?;
++    atomic_write(
++        &Path::new(&config.host_install_dir).join("conceal-readiness.json"),
++        &serde_json::to_vec(&monitor_config(config, settings))?,
++    )?;
++    atomic_write(&unit_path(&monitor), monitor_unit(config).as_bytes())?;
++    for (name, content) in unit_names(config).iter().zip(settings.units(config)) {
++        atomic_write(&unit_path(name), content.as_bytes())?;
++    }
++    let router_changed = atomic_write(&unit_path(ROUTER_UNIT), router.as_bytes())?;
++    utils::host_systemctl(&["daemon-reload"]).await?;
++    for name in unit_names(config) {
++        utils::host_systemctl(&["enable", &name]).await?;
++        utils::host_systemctl(&["restart", &name]).await?;
++    }
++    utils::host_systemctl(&["enable", ROUTER_UNIT]).await?;
++    if router_changed
++        || utils::host_systemctl(&["is-active", "--quiet", ROUTER_UNIT])
++            .await
++            .is_err()
++    {
++        utils::host_systemctl(&["restart", ROUTER_UNIT]).await?;
++    }
++    Ok(())
++}
++
++pub async fn activate(config: &Config) -> Result<()> {
++    let owned: Ownership = serde_json::from_slice(&fs::read(marker(config))?)?;
++    verify_units(config, &owned.settings)?;
++    let state: Coordinator = serde_json::from_slice(&fs::read(coordinator_path())?)?;
++    // Native pulls remain available before the preparation VM is authorized.
++    for socket in [
++        snapshot_socket(config),
++        image_socket(config),
++        ROUTER_SOCKET.into(),
++    ] {
++        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
++        loop {
++            if tokio::net::UnixStream::connect(&socket).await.is_ok() {
++                break;
++            }
++            ensure!(
++                tokio::time::Instant::now() < deadline,
++                "Conceal local service did not become ready: {socket}"
++            );
++            tokio::time::sleep(Duration::from_millis(100)).await;
++        }
++    }
++    let mut document: Mapping = serde_yaml::from_slice(&fs::read(KUBELET_CONFIG)?)?;
++    edit_kubelet(&mut document, &state.kubelet, true)?;
++    if atomic_write(
++        Path::new(KUBELET_CONFIG),
++        serde_yaml::to_string(&document)?.as_bytes(),
++    )? {
++        utils::host_systemctl(&["restart", "kubelet"]).await?;
++    }
++    Ok(())
++}
++
++pub async fn uninstall(config: &Config) -> Result<()> {
++    let path = marker(config);
++    if !path.exists() {
++        return Ok(());
++    }
++    ensure!(
++        config.conceal.is_some(),
++        "retain snapshotter.conceal configuration until decommissioning completes"
++    );
++    close_gate(config).await?;
++    let monitor = format!("kata-{}-readiness", name(config));
++    if unit_path(&monitor).exists() {
++        ensure!(
++            fs::read_to_string(unit_path(&monitor))? == monitor_unit(config),
++            "Conceal readiness service was modified outside kata-deploy"
++        );
++        utils::host_systemctl(&["disable", "--now", &monitor]).await?;
++        fs::remove_file(unit_path(&monitor))?;
++    }
++    let owned: Ownership = serde_json::from_slice(&fs::read(&path)?)?;
++    verify_units(config, &owned.settings)?;
++    let mut state: Coordinator = serde_json::from_slice(&fs::read(coordinator_path())?)?;
++    let instance = name(config);
++    ensure!(
++        state
++            .members
++            .get(&instance)
++            .is_none_or(|m| m.owner == config.host_install_dir),
++        "Conceal instance ownership mismatch"
++    );
++    state.members.remove(&instance);
++    if state.members.is_empty() {
++        let mut document: Mapping = serde_yaml::from_slice(&fs::read(KUBELET_CONFIG)?)?;
++        edit_kubelet(&mut document, &state.kubelet, false)?;
++        if atomic_write(
++            Path::new(KUBELET_CONFIG),
++            serde_yaml::to_string(&document)?.as_bytes(),
++        )? {
++            utils::host_systemctl(&["restart", "kubelet"]).await?;
++        }
++        utils::host_systemctl(&["disable", "--now", ROUTER_UNIT]).await?;
++        fs::remove_file(unit_path(ROUTER_UNIT))?;
++    }
++    save_coordinator(&state)?;
++    for name in unit_names(config).iter().rev() {
++        if unit_path(name).exists() {
++            utils::host_systemctl(&["disable", "--now", name]).await?;
++            fs::remove_file(unit_path(name))?;
++        }
++    }
++    utils::host_systemctl(&["daemon-reload"]).await?;
++    fs::remove_file(path)?;
++    fs::remove_file(unit_path(&format!("kata-{}-gate-close", name(config))))?;
++    utils::host_systemctl(&["daemon-reload"]).await?;
++    if state.members.is_empty() {
++        for file in ["ownership.json", "routes.json", "bin/conceal"] {
++            fs::remove_file(Path::new(COORDINATOR).join(file))?;
++        }
++    }
++    // Data/metadata and credentials intentionally outlive removal.
++    Ok(())
++}
++
++pub async fn remove_unrequested(config: &Config) -> Result<()> {
++    if !requested(config) {
++        uninstall(config).await?;
++    }
++    Ok(())
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::artifacts::install::tests::test_config;
++
++    fn settings(data: &str) -> Settings {
++        Settings {
++            data_dir: data.into(),
++            credentials_dir: "/etc/conceal-a".into(),
++            kubelet_config_dir: "/var/lib/kubelet".into(),
++            worker_url: "https://127.0.0.1:35802/prepare".into(),
++            containerd_socket: "/run/containerd/containerd.sock".into(),
++            native_snapshotter: "overlayfs".into(),
++            layer_parallelism: None,
++        }
++    }
++
++    #[test]
++    fn multi_install_ownership_and_native_restore() {
++        let mut a = test_config("qemu-tdx-runtime-rs", "/opt/kata-a");
++        a.multi_install_suffix = Some("a".into());
++        let mut b = a.clone();
++        b.host_install_dir = "/opt/kata-b".into();
++        b.multi_install_suffix = Some("b".into());
++        let initial: Mapping = serde_yaml::from_str("kind: KubeletConfiguration\nfeatureGates:\n  OtherGate: false\nclusterDNS: [10.96.0.10]\n").unwrap();
++        let original = before(&initial).unwrap();
++        let sa = settings("/var/lib/conceal-a");
++        let sb = settings("/var/lib/conceal-b");
++        let mut state = Coordinator {
++            version: 1,
++            containerd_socket: sa.containerd_socket.clone(),
++            native_snapshotter: sa.native_snapshotter.clone(),
++            kubelet_config_dir: sa.kubelet_config_dir.clone(),
++            kubelet: original,
++            members: BTreeMap::new(),
++        };
++        state.register(&a, &sa).unwrap();
++        assert!(
++            state.register(&b, &sa).is_err(),
++            "shared cache must be rejected"
++        );
++        state.register(&b, &sb).unwrap();
++        assert_ne!(snapshot_socket(&a), snapshot_socket(&b));
++        assert_ne!(ready_label(&a), ready_label(&b));
++        assert!(sa.units(&a)[1].contains("-snapshotter conceal-a"));
++        let mut kubelet = initial.clone();
++        edit_kubelet(&mut kubelet, &state.kubelet, true).unwrap();
++        state.members.remove(&name(&a));
++        assert_eq!(state.members.len(), 1);
++        assert!(state.members.contains_key("conceal-b"));
++        assert_eq!(
++            kubelet.get(key("imageServiceEndpoint")),
++            Some(&key(IMAGE_ENDPOINT))
++        );
++        state.members.remove(&name(&b));
++        assert!(state.members.is_empty());
++        edit_kubelet(&mut kubelet, &state.kubelet, false).unwrap();
++        assert_eq!(kubelet, initial);
++    }
++
++    #[test]
++    fn rejects_instance_and_kubelet_ownership_conflicts() {
++        let a = test_config("qemu", "/opt/kata-a");
++        let sa = settings("/var/lib/conceal-a");
++        let initial: Mapping = serde_yaml::from_str("kind: KubeletConfiguration\n").unwrap();
++        let mut state = Coordinator {
++            version: 1,
++            containerd_socket: sa.containerd_socket.clone(),
++            native_snapshotter: sa.native_snapshotter.clone(),
++            kubelet_config_dir: sa.kubelet_config_dir.clone(),
++            kubelet: before(&initial).unwrap(),
++            members: BTreeMap::new(),
++        };
++        state.register(&a, &sa).unwrap();
++        let mut impostor = a.clone();
++        impostor.host_install_dir = "/opt/other".into();
++        assert!(state.register(&impostor, &sa).is_err());
++        let mut changed = initial.clone();
++        changed.insert(key("imageServiceEndpoint"), key("unix:///other.sock"));
++        assert!(edit_kubelet(&mut changed, &state.kubelet, true).is_err());
++        assert!(edit_kubelet(&mut changed, &state.kubelet, false).is_err());
++        let mut different_native = sa;
++        different_native.native_snapshotter = "erofs".into();
++        assert!(state.register(&a, &different_native).is_err());
++    }
++
++    #[test]
++    fn validates_scoped_names_and_paths() {
++        let mut config = test_config("qemu", "/opt/kata");
++        config.experimental_setup_snapshotter = Some(vec!["conceal".into()]);
++        config.conceal = Some(settings("/var/lib/conceal-a"));
++        config.multi_install_suffix = Some("tenant-a".into());
++        validate_config(&config).unwrap();
++        for suffix in ["../escape", "a/b", "_bad", "bad-", "UPPER"] {
++            config.multi_install_suffix = Some(suffix.into());
++            assert!(validate_config(&config).is_err(), "{suffix}");
++        }
++        assert!(settings(COORDINATOR).validate().is_err());
++        assert!(settings("/var/lib/./kata-conceal-deploy")
++            .validate()
++            .is_err());
++        let mut invalid = settings("/var/lib/conceal-a");
++        invalid.worker_url = "https://other.example/prepare".into();
++        assert!(invalid.validate().is_err());
++    }
++}
+diff --git a/tools/packaging/kata-deploy/binary/src/artifacts/install.rs b/tools/packaging/kata-deploy/binary/src/artifacts/install.rs
+index 2564638fa..2f363ea2a 100644
+--- a/tools/packaging/kata-deploy/binary/src/artifacts/install.rs
++++ b/tools/packaging/kata-deploy/binary/src/artifacts/install.rs
+@@ -2731,6 +2731,7 @@ pub(crate) mod tests {
+             devkit_enabled: false,
+             helm_post_delete_hook: false,
+             experimental_setup_snapshotter: None,
++            conceal: None,
+             erofs_merge_mode: None,
+             experimental_force_guest_pull_for_arch: vec![],
+             dest_dir: dest_dir.to_string(),
+diff --git a/tools/packaging/kata-deploy/binary/src/artifacts/mod.rs b/tools/packaging/kata-deploy/binary/src/artifacts/mod.rs
+index dafe1a840..00b19c99b 100644
+--- a/tools/packaging/kata-deploy/binary/src/artifacts/mod.rs
++++ b/tools/packaging/kata-deploy/binary/src/artifacts/mod.rs
+@@ -3,6 +3,7 @@
+ //
+ // SPDX-License-Identifier: Apache-2.0
+ 
++pub mod conceal;
+ pub mod install;
+ pub mod snapshotters;
+ 
+diff --git a/tools/packaging/kata-deploy/binary/src/artifacts/snapshotters.rs b/tools/packaging/kata-deploy/binary/src/artifacts/snapshotters.rs
+index 416a42f1f..9fd47c13c 100644
+--- a/tools/packaging/kata-deploy/binary/src/artifacts/snapshotters.rs
++++ b/tools/packaging/kata-deploy/binary/src/artifacts/snapshotters.rs
+@@ -250,6 +250,39 @@ pub async fn configure_snapshotter(
+     let configuration_file = snapshotter_configuration_file(&paths);
+ 
+     match snapshotter {
++        "conceal" => {
++            let settings = config
++                .conceal
++                .as_ref()
++                .ok_or_else(|| anyhow::anyhow!("missing Conceal configuration"))?;
++            toml_utils::set_toml_value(
++                &configuration_file,
++                &format!(".proxy_plugins.\"{}\".type", super::conceal::name(config)),
++                "\"snapshot\"",
++            )?;
++            toml_utils::set_toml_value(
++                &configuration_file,
++                &format!(
++                    ".proxy_plugins.\"{}\".address",
++                    super::conceal::name(config)
++                ),
++                &format!("\"{}\"", super::conceal::snapshot_socket(config)),
++            )?;
++            toml_utils::set_toml_value(
++                &configuration_file,
++                &format!(
++                    ".proxy_plugins.\"{}\".exports.root",
++                    super::conceal::name(config)
++                ),
++                &format!("\"{}\"", settings.data_dir),
++            )?;
++            toml_utils::set_toml_value(
++                &configuration_file,
++                &format!("{pluginid}.disable_snapshot_annotations"),
++                "false",
++            )?;
++            super::conceal::activate(config).await?;
++        }
+         "nydus" => {
+             configure_nydus_snapshotter(config, &configuration_file, pluginid).await?;
+ 
+@@ -462,6 +495,7 @@ pub async fn unconfigure_unrequested_nydus_snapshotter(
+ 
+ pub async fn install_snapshotter(snapshotter: &str, config: &Config, runtime: &str) -> Result<()> {
+     match snapshotter {
++        "conceal" => super::conceal::install(config).await?,
+         "erofs" => {
+             // erofs is a containerd built-in snapshotter, no installation needed
+         }
+@@ -478,6 +512,7 @@ pub async fn install_snapshotter(snapshotter: &str, config: &Config, runtime: &s
+ 
+ pub async fn uninstall_snapshotter(snapshotter: &str, config: &Config) -> Result<()> {
+     match snapshotter {
++        "conceal" => super::conceal::uninstall(config).await?,
+         "nydus" => {
+             uninstall_nydus_snapshotter(config).await?;
+         }
+@@ -489,6 +524,24 @@ pub async fn uninstall_snapshotter(snapshotter: &str, config: &Config) -> Result
+     Ok(())
+ }
+ 
++/// Retire the image wrapper before its endpoint disappears, then remove only
++/// this installation's proxy registration from its managed CRI configuration.
++pub async fn unconfigure_unrequested_conceal(config: &Config, runtime: &str) -> Result<()> {
++    if super::conceal::requested(config) {
++        return Ok(());
++    }
++    super::conceal::remove_unrequested(config).await?;
++    let paths = config.get_containerd_paths(runtime).await?;
++    let path = snapshotter_configuration_file(&paths);
++    if path.exists() {
++        toml_utils::delete_toml_value(
++            &path,
++            &format!(".proxy_plugins.\"{}\"", super::conceal::name(config)),
++        )?;
++    }
++    Ok(())
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::erofs_default_size;
+diff --git a/tools/packaging/kata-deploy/binary/src/config.rs b/tools/packaging/kata-deploy/binary/src/config.rs
+index 27fb0daa6..e3d0182d1 100644
+--- a/tools/packaging/kata-deploy/binary/src/config.rs
++++ b/tools/packaging/kata-deploy/binary/src/config.rs
+@@ -189,6 +189,7 @@ pub struct Config {
+     pub multi_install_suffix: Option<String>,
+     pub helm_post_delete_hook: bool,
+     pub experimental_setup_snapshotter: Option<Vec<String>>,
++    pub conceal: Option<crate::artifacts::conceal::Settings>,
+     /// EROFS snapshotter merge mode: "merged" (default) or "unmerged".
+     ///
+     /// In "unmerged" mode kata-deploy does not force containerd's erofs
+@@ -507,6 +508,12 @@ impl Config {
+             multi_install_suffix,
+             helm_post_delete_hook,
+             experimental_setup_snapshotter,
++            conceal: env::var("CONCEAL_CONFIG")
++                .ok()
++                .filter(|v| !v.is_empty())
++                .map(|v| serde_json::from_str(&v))
++                .transpose()
++                .map_err(|e| anyhow::anyhow!("invalid CONCEAL_CONFIG: {e}"))?,
+             erofs_merge_mode,
+             experimental_force_guest_pull_for_arch,
+             dest_dir,
+@@ -555,6 +562,7 @@ impl Config {
+     /// All validations are performed on the `_for_arch` values, which are the final
+     /// values after architecture-specific processing.
+     fn validate(&self) -> Result<()> {
++        crate::artifacts::conceal::validate_config(self)?;
+         // Must have either standard shims OR custom runtimes enabled
+         let has_standard_shims = !self.shims_for_arch.is_empty();
+         let has_custom_runtimes = self.custom_runtimes_enabled && !self.custom_runtimes.is_empty();
+diff --git a/tools/packaging/kata-deploy/binary/src/main.rs b/tools/packaging/kata-deploy/binary/src/main.rs
+index ea6fd1084..fcd37a7af 100644
+--- a/tools/packaging/kata-deploy/binary/src/main.rs
++++ b/tools/packaging/kata-deploy/binary/src/main.rs
+@@ -1370,6 +1370,10 @@ async fn install_stage_host_check(
+ 
+     runtime::validate_declared_distribution(config, runtime)?;
+ 
++    if artifacts::conceal::requested(config) {
++        artifacts::conceal::validate_host(config, runtime, staged).await?;
++    }
++
+     if runtime != "crio" {
+         runtime::containerd::containerd_snapshotter_version_check(config).await?;
+         runtime::containerd::snapshotter_handler_mapping_validation_check(config)?;
+@@ -1408,7 +1412,7 @@ async fn install_stage_host_check(
+                         "erofs" => {
+                             validate_erofs_prerequisites(config, staged).await?;
+                         }
+-                        "nydus" => {}
++                        "nydus" | "conceal" => {}
+                         _ => {
+                             return Err(anyhow::anyhow!(
+                                 "{s} is not a supported snapshotter by kata-deploy"
+@@ -1888,6 +1892,7 @@ async fn install_stage_artifacts(
+     }
+ 
+     let _node_lock = acquire_node_mutation_lock()?;
++    artifacts::conceal::close_gate(config).await?;
+ 
+     // Refuse before touching the host: whole-file containerd configuration keeps a
+     // single backup, which the first uninstall would restore over every other
+@@ -1961,6 +1966,7 @@ async fn install_stage_artifacts(
+ async fn install_stage_cri(config: &config::Config, runtime: &str, staged: bool) -> Result<()> {
+     info!("install (cri): configuring CRI runtime");
+     let _node_lock = acquire_node_mutation_lock()?;
++    artifacts::conceal::close_gate(config).await?;
+ 
+     if runtime != "crio"
+         && config
+@@ -1988,6 +1994,7 @@ async fn install_stage_cri(config: &config::Config, runtime: &str, staged: bool)
+ 
+     if runtime != "crio" {
+         artifacts::snapshotters::unconfigure_unrequested_nydus_snapshotter(config, runtime).await?;
++        artifacts::snapshotters::unconfigure_unrequested_conceal(config, runtime).await?;
+         if let Some(snapshotters) = config.experimental_setup_snapshotter.as_ref() {
+             for snapshotter in snapshotters {
+                 artifacts::snapshotters::configure_snapshotter(snapshotter, runtime, config)
+@@ -2024,6 +2031,7 @@ async fn install_stage_cri(config: &config::Config, runtime: &str, staged: bool)
+                     );
+                     runtime::lifecycle::wait_till_cri_unit_active(runtime, 300).await?;
+                     info!("install (cri): runtime is up; CRI stage complete without restart");
++                    artifacts::conceal::start_readiness(config).await?;
+                     return Ok(());
+                 }
+             }
+@@ -2043,10 +2051,12 @@ async fn install_stage_cri(config: &config::Config, runtime: &str, staged: bool)
+                  dispatcher, which can ask the node"
+             );
+         }
++        artifacts::conceal::start_readiness(config).await?;
+         return Ok(());
+     }
+ 
+-    confirm_handlers_are_served(config, runtime, &handlers).await
++    confirm_handlers_are_served(config, runtime, &handlers).await?;
++    artifacts::conceal::start_readiness(config).await
+ }
+ 
+ /// Generous: the kubelet republishes this on every node status sync.
+@@ -2360,6 +2370,7 @@ async fn cleanup_stage_revert_cri(
+ ) -> Result<()> {
+     info!("cleanup (revert-cri): reverting CRI configuration");
+     let _node_lock = acquire_node_mutation_lock()?;
++    artifacts::conceal::close_gate(config).await?;
+ 
+     if runtime != "crio" {
+         if let Some(snapshotters) = config.experimental_setup_snapshotter.as_ref() {
+@@ -2369,6 +2380,7 @@ async fn cleanup_stage_revert_cri(
+             }
+         }
+         artifacts::snapshotters::remove_unrequested_nydus_snapshotter(config).await?;
++        artifacts::conceal::remove_unrequested(config).await?;
+     }
+ 
+     if !cri_configuration_present(config, runtime).await {
+diff --git a/tools/packaging/kata-deploy/binary/src/runtime/containerd.rs b/tools/packaging/kata-deploy/binary/src/runtime/containerd.rs
+index 89d4146f6..b69adc70d 100644
+--- a/tools/packaging/kata-deploy/binary/src/runtime/containerd.rs
++++ b/tools/packaging/kata-deploy/binary/src/runtime/containerd.rs
+@@ -357,7 +357,14 @@ fn write_containerd_runtime_config(
+         params.runtime_name
+     );
+     let runtime_options_table = format!("{runtime_table}.options");
+-    let runtime_type = format!("\"io.containerd.{}.v2\"", params.runtime_name);
++    let conceal = params.snapshotter.as_deref().is_some_and(|s| {
++        s.trim_matches('"') == "conceal" || s.trim_matches('"').starts_with("conceal-")
++    });
++    let runtime_type = if conceal {
++        params.runtime_path.clone()
++    } else {
++        format!("\"io.containerd.{}.v2\"", params.runtime_name)
++    };
+ 
+     toml_utils::set_toml_value(
+         config_file,
+@@ -390,6 +397,14 @@ fn write_containerd_runtime_config(
+         &params.config_path,
+     )?;
+ 
++    if conceal {
++        toml_utils::set_toml_value(
++            config_file,
++            &format!("{runtime_table}.sandboxer"),
++            "\"shim\"",
++        )?;
++    }
++
+     if let Some(ref snapshotter) = params.snapshotter {
+         toml_utils::set_toml_value(
+             config_file,
+@@ -463,7 +478,9 @@ pub async fn configure_containerd_runtime(
+                 let parts: Vec<&str> = m.split(':').collect();
+                 if parts.len() == 2 && parts[0] == shim {
+                     let value = parts[1];
+-                    let snapshotter_value = if value == "nydus" {
++                    let snapshotter_value = if value == "conceal" {
++                        format!("\"{}\"", crate::artifacts::conceal::name(config))
++                    } else if value == "nydus" {
+                         match config.multi_install_suffix.as_ref() {
+                             Some(suffix) if !suffix.is_empty() => {
+                                 format!("\"{NYDUS_FOR_KATA_TEE}-{suffix}\"")
+@@ -546,7 +563,9 @@ pub async fn configure_custom_containerd_runtime(
+ 
+     // Determine snapshotter if specified
+     let snapshotter = custom_runtime.containerd_snapshotter.as_ref().map(|s| {
+-        if s == "nydus" {
++        if s == "conceal" {
++            format!("\"{}\"", crate::artifacts::conceal::name(config))
++        } else if s == "nydus" {
+             match config.multi_install_suffix.as_ref() {
+                 Some(suffix) if !suffix.is_empty() => format!("\"{NYDUS_FOR_KATA_TEE}-{suffix}\""),
+                 _ => format!("\"{NYDUS_FOR_KATA_TEE}\""),
+diff --git a/tools/packaging/kata-deploy/helm-chart/kata-deploy/Chart.yaml b/tools/packaging/kata-deploy/helm-chart/kata-deploy/Chart.yaml
+index 7f8d0be83..a29aa36b4 100644
+--- a/tools/packaging/kata-deploy/helm-chart/kata-deploy/Chart.yaml
++++ b/tools/packaging/kata-deploy/helm-chart/kata-deploy/Chart.yaml
+@@ -32,3 +32,7 @@ dependencies:
+     version: "0.20.1"
+     repository: https://kubernetes-sigs.github.io/node-feature-discovery/charts
+     condition: node-feature-discovery.enabled
++  - name: concealer
++    version: "0.1.0"
++    repository: oci://quay.io/conceal-images/helm
++    condition: concealer.enabled
+diff --git a/tools/packaging/kata-deploy/helm-chart/kata-deploy/templates/_helpers.tpl b/tools/packaging/kata-deploy/helm-chart/kata-deploy/templates/_helpers.tpl
+index 6daf10618..e2e864532 100644
+--- a/tools/packaging/kata-deploy/helm-chart/kata-deploy/templates/_helpers.tpl
++++ b/tools/packaging/kata-deploy/helm-chart/kata-deploy/templates/_helpers.tpl
+@@ -836,6 +836,50 @@ e.g. `{{- include "kata-deploy.commonEnv" . | nindent 8 }}`.
+   value: {{ .Values.env.installationPrefix | quote }}
+ - name: MULTI_INSTALL_SUFFIX
+   value: {{ .Values.env.multiInstallSuffix | quote }}
++{{- if .Values.concealer.enabled }}
++{{- if not (has "conceal" .Values.snapshotter.setup) }}
++{{- fail "concealer.enabled requires snapshotter.setup to include conceal" }}
++{{- end }}
++{{- $workerURL := printf "https://127.0.0.1:%v/prepare" .Values.concealer.vm.hostPort }}
++{{- if ne (.Values.snapshotter.conceal.workerURL | default "https://127.0.0.1:35802/prepare") $workerURL }}
++{{- fail "snapshotter.conceal.workerURL must match the Concealer worker port" }}
++{{- end }}
++{{- end }}
++{{- if .Values.snapshotter.conceal }}
++{{- if ne .Values.deploymentMode "job" }}
++{{- fail "snapshotter.conceal requires deploymentMode: job" }}
++{{- end }}
++{{- $concealConfig := omit .Values.snapshotter.conceal "image" }}
++{{- $workerSlots := 1 }}
++{{- if .Values.concealer.enabled }}
++{{- $workerSlots = int .Values.concealer.worker.maxConcurrentPreparations }}
++{{- end }}
++{{- if hasKey $concealConfig "layerParallelism" }}
++{{- $slots := get $concealConfig "layerParallelism" }}
++{{- if or (not (regexMatch "^[1-9][0-9]*$" (toString $slots))) (gt (int $slots) 128) }}
++{{- fail "snapshotter.conceal.layerParallelism must be an integer between 1 and 128" }}
++{{- end }}
++{{- if and .Values.concealer.enabled (gt (int $slots) $workerSlots) }}
++{{- fail "snapshotter.conceal.layerParallelism cannot exceed concealer.worker.maxConcurrentPreparations" }}
++{{- end }}
++{{- $_ := set $concealConfig "layerParallelism" (int $slots) }}
++{{- else if .Values.concealer.enabled }}
++{{- $_ := set $concealConfig "layerParallelism" $workerSlots }}
++{{- end }}
++- name: CONCEAL_CONFIG
++  value: {{ $concealConfig | toJson | quote }}
++{{- end }}
++{{- if has "conceal" .Values.snapshotter.setup }}
++{{- if ne .Values.deploymentMode "job" }}
++{{- fail "Conceal snapshotter installation requires deploymentMode: job" }}
++{{- end }}
++{{- if not .Values.snapshotter.conceal }}
++{{- fail "Conceal snapshotter installation requires snapshotter.conceal settings" }}
++{{- end }}
++{{- if not (regexMatch "^.+@sha256:[a-f0-9]{64}$" (default "" .Values.snapshotter.conceal.image)) }}
++{{- fail "snapshotter.conceal.image must be digest-pinned" }}
++{{- end }}
++{{- end }}
+ {{- $snapshotterSetup := include "kata-deploy.getSnapshotterSetup" . | trim -}}
+ {{- if $snapshotterSetup }}
+ - name: EXPERIMENTAL_SETUP_SNAPSHOTTER
+@@ -1414,6 +1458,21 @@ spec:
+ {{- if $nodeBinaries }}
+ {{- include "kata-deploy.nodeBinariesInstallContainer" (dict "root" $root "name" "node-binaries-install" "staged" true) | nindent 8 }}
+ {{- end }}
++{{- if has "conceal" $root.Values.snapshotter.setup }}
++        - name: conceal-binary-stage
++          image: {{ required "snapshotter.conceal.image must pin the Conceal node payload" $root.Values.snapshotter.conceal.image | quote }}
++          imagePullPolicy: IfNotPresent
++          command: ["/usr/local/bin/conceal"]
++          args: ["-stage-node-binary", "/conceal-binaries/conceal"]
++          securityContext:
++            runAsUser: 0
++            allowPrivilegeEscalation: false
++            capabilities:
++              drop: ["ALL"]
++          volumeMounts:
++            - name: conceal-binaries
++              mountPath: /conceal-binaries
++{{- end }}
+ {{- /* Privileged, and holding the host root, because it runs the host's own modprobe. */}}
+ {{- include "kata-deploy.stageContainer" (dict "root" $root "name" "load-kernel-modules" "action" "install-stage-load-kernel-modules" "privileged" true "mountHost" true "mountHostRoot" true "mountModulesLoad" true) | nindent 8 }}
+ {{- include "kata-deploy.stageContainer" (dict "root" $root "name" "host-check" "action" "install-stage-host-check" "privileged" false "mountHost" true "selinuxDomain" "kata_deploy_check_t") | nindent 8 }}
+@@ -1832,6 +1891,21 @@ host. Emitted at column 0; indent with `nindent` at the call site.
+ - name: host-machine-id
+   mountPath: /host-machine-id
+   readOnly: true
++{{- if .Values.snapshotter.conceal }}
++- name: conceal-coordinator
++  mountPath: /var/lib/kata-conceal-deploy
++- name: conceal-binaries
++  mountPath: /conceal-binaries
++  readOnly: true
++- name: conceal-credentials
++  mountPath: /conceal-credentials
++  readOnly: true
++- name: conceal-kubelet
++  mountPath: /conceal-kubelet
++- name: conceal-run
++  mountPath: /run/kata-conceal
++  readOnly: true
++{{- end }}
+ - name: host-run-lock
+   mountPath: /host-run-lock
+ - name: host-usr-bin
+@@ -1895,6 +1969,26 @@ indent with `nindent` at the call site.
+   hostPath:
+     path: /etc/machine-id
+     type: File
++{{- if .Values.snapshotter.conceal }}
++- name: conceal-coordinator
++  hostPath:
++    path: /var/lib/kata-conceal-deploy
++    type: DirectoryOrCreate
++- name: conceal-binaries
++  emptyDir: {}
++- name: conceal-credentials
++  hostPath:
++    path: {{ .Values.snapshotter.conceal.credentialsDir | default "/etc/conceal" | quote }}
++    type: Directory
++- name: conceal-kubelet
++  hostPath:
++    path: {{ .Values.snapshotter.conceal.kubeletConfigDir | default "/var/lib/kubelet" | quote }}
++    type: Directory
++- name: conceal-run
++  hostPath:
++    path: /run/kata-conceal
++    type: DirectoryOrCreate
++{{- end }}
+ {{- /* Writable, unlike the other host mounts: this is where the lock the
+        installs on this node take against each other is created. */}}
+ - name: host-run-lock
+@@ -2298,3 +2392,11 @@ requirements cannot be bypassed by user affinity.
+ {{- $affinity | toYaml -}}
+ {{- end -}}
+ {{- end -}}
++
++{{/* Per-install readiness label; shared with kata-deploy's host monitor. */}}
++{{- define "kata-deploy.concealReadyLabel" -}}
++{{- $suffix := .Values.env.multiInstallSuffix | default "" -}}
++{{- if $suffix -}}katacontainers.io/conceal-{{ $suffix }}-ready
++{{- else -}}katacontainers.io/conceal-ready
++{{- end -}}
++{{- end -}}
+diff --git a/tools/packaging/kata-deploy/helm-chart/kata-deploy/templates/custom-runtimes.yaml b/tools/packaging/kata-deploy/helm-chart/kata-deploy/templates/custom-runtimes.yaml
+index 14e0af0dc..611768a18 100644
+--- a/tools/packaging/kata-deploy/helm-chart/kata-deploy/templates/custom-runtimes.yaml
++++ b/tools/packaging/kata-deploy/helm-chart/kata-deploy/templates/custom-runtimes.yaml
+@@ -29,6 +29,12 @@
+ {{- $_ := set $selector . "true" }}
+ {{- $_ := set $runtimeClassObj "scheduling" (merge (dict "nodeSelector" $selector) $scheduling) }}
+ {{- end }}
++{{- if eq (dig "containerd" "snapshotter" "" $runtime) "conceal" }}
++{{- $scheduling := dig "scheduling" (dict) $runtimeClassObj }}
++{{- $selector := dig "nodeSelector" (dict) $scheduling }}
++{{- $_ := set $selector (include "kata-deploy.concealReadyLabel" $) "true" }}
++{{- $_ := set $runtimeClassObj "scheduling" (merge (dict "nodeSelector" $selector) $scheduling) }}
++{{- end }}
+ {{ toYaml $runtimeClassObj }}
+ ---
+ {{- end }}
+diff --git a/tools/packaging/kata-deploy/helm-chart/kata-deploy/templates/runtimeclasses.yaml b/tools/packaging/kata-deploy/helm-chart/kata-deploy/templates/runtimeclasses.yaml
+index 2bb9b829f..684e6fd14 100644
+--- a/tools/packaging/kata-deploy/helm-chart/kata-deploy/templates/runtimeclasses.yaml
++++ b/tools/packaging/kata-deploy/helm-chart/kata-deploy/templates/runtimeclasses.yaml
+@@ -138,7 +138,11 @@ scheduling:
+ {{- /* Both keys above are the ownership gate, so a shim's own nodeSelector may not
+        restate them: a duplicate key is resolved in the user's favour, which would
+        point the RuntimeClass at nodes this install does not hold. */}}
+-{{- $ownershipKeys := list "katacontainers.io/kata-runtime" $instanceMarker }}
++{{- $concealGate := include "kata-deploy.concealReadyLabel" .root }}
++{{- if eq (dig "containerd" "snapshotter" "" .shimConfig) "conceal" }}
++    {{ $concealGate }}: "true"
++{{- end }}
++{{- $ownershipKeys := list "katacontainers.io/kata-runtime" $instanceMarker $concealGate }}
+ {{- /* TEE shims: snp, tdx, -se, -se-runtime-rs (SE = IBM Secure Execution / SEL) */ -}}
+ {{- $isTeeShim := or (contains "snp" .shim) (contains "tdx" .shim) (hasSuffix "-se" .shim) (hasSuffix "-se-runtime-rs" .shim) -}}
+ {{- $isPureTeeShim := and $isTeeShim (not (contains "nvidia-gpu" .shim)) -}}
+diff --git a/tools/packaging/kata-deploy/helm-chart/kata-deploy/values.yaml b/tools/packaging/kata-deploy/helm-chart/kata-deploy/values.yaml
+index 39988977b..7749fb3f5 100644
+--- a/tools/packaging/kata-deploy/helm-chart/kata-deploy/values.yaml
++++ b/tools/packaging/kata-deploy/helm-chart/kata-deploy/values.yaml
+@@ -581,8 +581,27 @@ health:
+ # shims that do need one - guest pull through nydus, shared_fs=none through
+ # erofs - are not in this file either; they come with the try-*.values.yaml
+ # profile that sets the snapshotter up for them (see `shims` below).
++concealer:
++  # Install the native-runtime preparation CVM alongside the Conceal node services.
++  enabled: false
++
+ snapshotter:
+-  setup: []  # ["nydus", "erofs"] or []
++  setup: []  # ["nydus", "erofs", "conceal"] or []
++  # Job deployment only. Stage a pinned Conceal node payload per installation.
++  # Supply existing node credentials; no private key belongs in Helm values.
++  # Keep this block while removing "conceal" from setup so the next upgrade
++  # can restore the kubelet endpoint before removing the managed services.
++  # Example:
++  # conceal:
++  #   image: quay.io/example/conceal@sha256:<digest>
++  #   dataDir: /var/lib/kata-conceal
++  #   credentialsDir: /etc/conceal
++  #   kubeletConfigDir: /var/lib/kubelet
++  #   workerURL: https://127.0.0.1:35802/prepare
++  #   containerdSocket: /run/containerd/containerd.sock
++  #   nativeSnapshotter: overlayfs
++  #   layerParallelism: 3  # Optional. Defaults to the managed worker's slots, or 3 for an external worker.
++  conceal: {}
+   # EROFS merge mode: "merged" (default) or "unmerged".
+   #
+   # "merged" forces containerd's erofs snapshotter to merge all image layers
+diff --git a/tools/packaging/kata-deploy/tests/test_conceal_chart.py b/tools/packaging/kata-deploy/tests/test_conceal_chart.py
+new file mode 100644
+index 000000000..5548fd28a
+--- /dev/null
++++ b/tools/packaging/kata-deploy/tests/test_conceal_chart.py
+@@ -0,0 +1,148 @@
++# Copyright (c) 2026 Kata Containers community
++# SPDX-License-Identifier: Apache-2.0
++"""Run with Python, PyYAML and Helm installed; no cluster is required."""
++from pathlib import Path
++import json
++import subprocess
++import tempfile
++import unittest
++
++import yaml
++
++CHART = Path(__file__).resolve().parents[1] / 'helm-chart/kata-deploy'
++
++
++def values(suffix):
++    return {
++        'deploymentMode': 'job', 'env': {'multiInstallSuffix': suffix},
++        'snapshotter': {'setup': ['conceal'], 'conceal': {
++            'image': 'quay.io/example/conceal@sha256:' + 'a' * 64,
++            'dataDir': '/var/lib/conceal-' + suffix,
++            'credentialsDir': '/etc/conceal-' + suffix,
++            'kubeletConfigDir': '/var/lib/kubelet',
++            'workerURL': 'https://127.0.0.1:35802/prepare',
++            'containerdSocket': '/run/containerd/containerd.sock',
++            'nativeSnapshotter': 'overlayfs'}},
++        'customRuntimes': {'enabled': True, 'runtimes': {
++            'worker': {'baseConfig': 'qemu-tdx-runtime-rs',
++                       'containerd': {'snapshotter': 'overlayfs'},
++                       'runtimeClass': 'apiVersion: node.k8s.io/v1\nkind: RuntimeClass\nmetadata:\n  name: kata-concealer-tdx-' + suffix + '\nhandler: kata-concealer-tdx-' + suffix + '\n'},
++            'tenant': {'baseConfig': 'qemu-tdx-runtime-rs',
++                       'containerd': {'snapshotter': 'conceal'},
++                       'runtimeClass': 'apiVersion: node.k8s.io/v1\nkind: RuntimeClass\nmetadata:\n  name: kata-tenant-' + suffix + '\nhandler: kata-tenant-' + suffix + '\nscheduling:\n  nodeSelector:\n    katacontainers.io/conceal-' + suffix + '-ready: "false"\n'}}},
++        'shims': {'qemu-runtime-rs': {'containerd': {'snapshotter': 'conceal'}}},
++    }
++
++
++def render(config):
++    with tempfile.NamedTemporaryFile(mode='w', suffix='.yaml') as file:
++        yaml.safe_dump(config, file)
++        file.flush()
++        return subprocess.run(['helm', 'template', 'test', str(CHART), '-f', file.name],
++                              capture_output=True, text=True, check=False)
++
++
++class ConcealChartTests(unittest.TestCase):
++    def test_worker_dependency_bootstraps_on_native_runtime(self):
++        config = values('a')
++        digest = 'a' * 64
++        config['concealer'] = {
++            'enabled': True,
++            'image': 'quay.io/example/concealer-tdx@sha256:' + digest,
++            'boot': {name: digest for name in ('kernelSHA256', 'initramfsSHA256', 'firmwareSHA256')},
++            'devices': {'plugin': {'image': 'quay.io/example/device-plugin@sha256:' + digest}},
++            'tee': {'tdx': {'resourceName': 'tdx.intel.com/keys', 'qgsDirectory': '/var/run/tdx-qgs'}},
++            'keyBroker': {'trustee': {'url': 'https://kbs.example', 'keyRepository': 'test', 'caPEM': 'fixture'}},
++            'registry': {'authority': 'registry.example', 'policy': {'default': [{'type': 'reject'}]}},
++            'tls': {'caPEM': 'fixture'},
++            'workerAuthority': {'trustee': {'externalPlugin': 'concealer',
++                                           'recoveryKeyURI': 'kbs:///test/worker-identity/recovery',
++                                           'signingPublicKeyPEM': 'fixture'}},
++            'worker': {'authorization': {'clientCAPEM': 'fixture', 'grants': [{
++                'clientSPKISHA256': digest, 'repository': 'registry.example/test',
++                'digests': ['sha256:' + digest]}]}},
++        }
++        result = render(config)
++        self.assertEqual(result.returncode, 0, result.stderr)
++        objects = [obj for obj in yaml.safe_load_all(result.stdout) if obj]
++        worker = next(obj for obj in objects if obj['kind'] == 'DaemonSet'
++                      and obj['metadata'].get('labels', {}).get('app.kubernetes.io/name') == 'concealer')
++        self.assertEqual(worker['spec']['template']['spec']['runtimeClassName'], 'concealer')
++        runtime = next(obj for obj in objects if obj['kind'] == 'RuntimeClass'
++                       and obj['metadata']['name'] == 'concealer')
++        self.assertEqual(runtime['handler'], 'runc')
++        self.assertIn('-stage-node-binary', result.stdout)
++        settings = next(obj['data']['settings.json'] for obj in objects
++                        if obj['kind'] == 'ConfigMap' and 'settings.json' in obj.get('data', {}))
++        self.assertEqual(json.loads(settings)['trusteeAuthority']['externalPlugin'], 'concealer')
++        config['concealer']['worker']['maxConcurrentPreparations'] = 1
++        result = render(config)
++        self.assertEqual(result.returncode, 0, result.stderr)
++        self.assertIn(r'\"layerParallelism\":1', result.stdout)
++        config['concealer']['worker']['maxConcurrentPreparations'] = 3
++        result = render(config)
++        self.assertEqual(result.returncode, 0, result.stderr)
++        self.assertIn(r'\"layerParallelism\":3', result.stdout)
++        config['snapshotter']['conceal']['layerParallelism'] = 2
++        result = render(config)
++        self.assertEqual(result.returncode, 0, result.stderr)
++        self.assertIn(r'\"layerParallelism\":2', result.stdout)
++        config['snapshotter']['conceal']['layerParallelism'] = 4
++        result = render(config)
++        self.assertNotEqual(result.returncode, 0)
++        self.assertIn('cannot exceed concealer.worker.maxConcurrentPreparations', result.stderr)
++        del config['snapshotter']['conceal']['layerParallelism']
++        config['snapshotter']['conceal']['workerURL'] = 'https://127.0.0.1:38000/prepare'
++        result = render(config)
++        self.assertNotEqual(result.returncode, 0)
++        self.assertIn('must match the Concealer worker port', result.stderr)
++
++    def test_external_worker_layer_parallelism(self):
++        config = values('a')
++        settings = config['snapshotter']['conceal']
++        settings['layerParallelism'] = 3
++        result = render(config)
++        self.assertEqual(result.returncode, 0, result.stderr)
++        self.assertIn(r'\"layerParallelism\":3', result.stdout)
++        settings['layerParallelism'] = 0
++        result = render(config)
++        self.assertNotEqual(result.returncode, 0)
++        self.assertIn('layerParallelism must be an integer between 1 and 128', result.stderr)
++
++    def test_scoped_gates_and_ordinary_bootstrap(self):
++        for suffix in ('a', 'b'):
++            result = render(values(suffix))
++            self.assertEqual(result.returncode, 0, result.stderr)
++            objects = [obj for obj in yaml.safe_load_all(result.stdout) if obj]
++            classes = {obj['metadata']['name']: obj for obj in objects if obj['kind'] == 'RuntimeClass'}
++            gate = 'katacontainers.io/conceal-' + suffix + '-ready'
++            self.assertEqual(classes['kata-tenant-' + suffix]['scheduling']['nodeSelector'][gate], 'true')
++            self.assertNotIn(gate, classes['kata-concealer-tdx-' + suffix]['scheduling']['nodeSelector'])
++            builtin = [obj for name, obj in classes.items() if name.startswith('kata-qemu-runtime-rs')]
++            self.assertTrue(builtin)
++            for obj in builtin:
++                self.assertEqual(obj['scheduling']['nodeSelector'][gate], 'true')
++            # Per-node Jobs live as YAML inside a ConfigMap.
++            templates = [obj for obj in objects if obj['kind'] == 'ConfigMap' and 'job-templates' in obj['metadata']['name']]
++            self.assertTrue(templates)
++            job_text = yaml.safe_dump(templates)
++            self.assertIn('conceal-binary-stage', job_text)
++            self.assertIn('/var/lib/kata-conceal-deploy', job_text)
++            self.assertNotIn('conceal.io/kvm', result.stdout)
++
++    def test_daemonset_install_rejected(self):
++        config = values('a')
++        config['deploymentMode'] = 'daemonset'
++        result = render(config)
++        self.assertNotEqual(result.returncode, 0)
++        self.assertIn('deploymentMode: job', result.stderr)
++
++    def test_default_chart_has_no_conceal_side_effects(self):
++        result = render({})
++        self.assertEqual(result.returncode, 0, result.stderr)
++        self.assertNotIn('CONCEAL_CONFIG', result.stdout)
++        self.assertNotIn('/var/lib/kata-conceal-deploy', result.stdout)
++
++
++if __name__ == '__main__':
++    unittest.main()
+diff --git a/tools/packaging/kata-deploy/binary/src/utils/system.rs b/tools/packaging/kata-deploy/binary/src/utils/system.rs
+index e821b2c55..b70b26f24 100644
+--- a/tools/packaging/kata-deploy/binary/src/utils/system.rs
++++ b/tools/packaging/kata-deploy/binary/src/utils/system.rs
+@@ -118,6 +118,10 @@ pub async fn host_systemctl(args: &[&str]) -> Result<()> {
+     super::systemd::systemctl(args).await
+ }
+
++pub async fn restart_host_oneshot(unit: &str) -> Result<()> {
++    super::systemd::restart_oneshot(unit).await
++}
++
+ pub async fn host_unit_active_since(unit: &str) -> Result<Option<std::time::SystemTime>> {
+     super::systemd::unit_active_since(unit).await
+ }
+diff --git a/tools/packaging/kata-deploy/binary/src/utils/systemd.rs b/tools/packaging/kata-deploy/binary/src/utils/systemd.rs
+index 6e68a3b04..52ab1288d 100644
+--- a/tools/packaging/kata-deploy/binary/src/utils/systemd.rs
++++ b/tools/packaging/kata-deploy/binary/src/utils/systemd.rs
+@@ -38,6 +38,19 @@ pub async fn systemctl(args: &[&str]) -> Result<()> {
+         .context("The systemd worker thread panicked")?
+ }
+
++/// A one-shot unit can be unloaded as soon as its successful job finishes.
++/// The job result is sufficient and a follow-up state query can race unloading.
++pub async fn restart_oneshot(unit: &str) -> Result<()> {
++    let unit = service_name(unit);
++    tokio::task::spawn_blocking(move || {
++        let mut connection = Connection::connect(SYSTEMD_SOCKET, IO_TIMEOUT)
++            .context("Failed to connect to the host systemd private socket")?;
++        run_job(&mut connection, "RestartUnit", &unit)
++    })
++    .await
++    .context("The systemd worker thread panicked")?
++}
++
+ /// When systemd last saw `unit` enter the active state, or `None` if it never
+ /// did in this boot.
+ ///

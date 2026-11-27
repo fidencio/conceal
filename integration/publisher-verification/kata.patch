@@ -1,0 +1,287 @@
+diff --git a/src/agent/src/confidential_data_hub/mod.rs b/src/agent/src/confidential_data_hub/mod.rs
+index 2bb2f1566..d389fb6e9 100644
+--- a/src/agent/src/confidential_data_hub/mod.rs
++++ b/src/agent/src/confidential_data_hub/mod.rs
+@@ -123,6 +123,17 @@ impl CDHClient {
+         Ok(res.Resource)
+     }
+ 
++    /// Reuse the guest's configured image-rs policy, without downloading layers.
++    /// A separate RPC deliberately fails on old CDH instead of falling back to pull.
++    pub async fn verify_image(&self, image: &str) -> Result<confidential_data_hub::ImageVerifyResponse> {
++        let req = confidential_data_hub::ImageVerifyRequest {
++            image_url: image.to_owned(), ..Default::default()
++        };
++        self.image_pull_client.verify_image(
++            ttrpc::context::with_timeout(AGENT_CONFIG.image_pull_timeout.as_nanos() as i64), &req,
++        ).await.map_err(Into::into)
++    }
++
+     pub async fn pull_image(&self, image: &str, bundle_path: &str) -> Result<()> {
+         let req = confidential_data_hub::ImagePullRequest {
+             image_url: image.to_string(),
+diff --git a/src/agent/src/storage/confidential.rs b/src/agent/src/storage/confidential.rs
+index 576168830..8572bfa84 100644
+--- a/src/agent/src/storage/confidential.rs
++++ b/src/agent/src/storage/confidential.rs
+@@ -42,6 +42,10 @@ struct Policy {
+     key_repository: Option<String>,
+     #[serde(default)]
+     allow_builtin_pause: bool,
++    // Set by guest-owner policy. The host cannot select the source repository.
++    publisher_images: Option<std::collections::BTreeMap<String, String>>,
++    #[serde(default)]
++    unsigned_manifests: Vec<String>,
+ }
+ 
+ #[derive(Deserialize)]
+@@ -91,6 +95,7 @@ fn read_policy() -> Result<Option<Policy>> {
+             for manifest in &policy.manifests {
+                 sha256_hex(manifest)?;
+             }
++            policy.validate_publisher_policy()?;
+             Ok(Some(policy))
+         }
+         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+@@ -187,9 +192,97 @@ fn valid_key_repository(repository: &str) -> bool {
+             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"_-".contains(&byte))
+ }
+ 
+-pub(super) fn verify_group(upper: &Storage, lowers: &[&Storage]) -> Result<Vec<Layer>> {
++impl Policy {
++    fn validate_publisher_policy(&self) -> Result<()> {
++        if let Some(images) = &self.publisher_images {
++            for (manifest, reference) in images {
++                ensure!(
++                    self.manifests.contains(manifest),
++                    "publisher source specified for an unapproved manifest"
++                );
++                publisher_digest(reference)?;
++            }
++        }
++        ensure!(
++            self.unsigned_manifests
++                .iter()
++                .all(|manifest| self.manifests.contains(manifest)),
++            "unsigned exception specified for an unapproved manifest"
++        );
++        for manifest in &self.manifests {
++            self.publisher_source(manifest)?;
++        }
++        Ok(())
++    }
++
++    fn publisher_source(&self, manifest: &str) -> Result<Option<&str>> {
++        if self.publisher_images.is_none() && self.unsigned_manifests.is_empty() {
++            return Ok(None);
++        }
++        let source = self
++            .publisher_images
++            .as_ref()
++            .and_then(|images| images.get(manifest));
++        let allow_unsigned = self
++            .unsigned_manifests
++            .iter()
++            .any(|entry| entry == manifest);
++        match (source, allow_unsigned) {
++            (Some(reference), false) => Ok(Some(reference)),
++            (None, true) => Ok(None),
++            _ => anyhow::bail!("each approved manifest requires exactly one publisher policy"),
++        }
++    }
++}
++
++pub(super) async fn verify_group(upper: &Storage, lowers: &[&Storage]) -> Result<Vec<Layer>> {
+     let policy = read_policy()?.context("confidential rootfs requires a guest trust policy")?;
+-    verify_layers(&policy, upper, lowers)
++    let layers = verify_layers(&policy, upper, lowers)?;
++    let manifest = &layers.first().context("missing verified layers")?.manifest;
++    if let Some(reference) = policy.publisher_source(manifest)? {
++        let cdh = crate::confidential_data_hub::CDH_CLIENT
++            .get()
++            .context("CDH is required for guest publisher verification")?;
++        let metadata = cdh
++            .verify_image(reference)
++            .await
++            .context("verify publisher policy inside PodVM")?;
++        verify_publisher_metadata(reference, &layers, &metadata)?;
++    }
++    Ok(layers)
++}
++
++fn publisher_digest(reference: &str) -> Result<&str> {
++    let (repository, digest) = reference
++        .split_once('@')
++        .context("publisher image requires a digest-pinned repository")?;
++    ensure!(!repository.is_empty(), "publisher repository is empty");
++    sha256_hex(digest)?;
++    Ok(digest)
++}
++
++fn verify_publisher_metadata(
++    reference: &str,
++    layers: &[Layer],
++    metadata: &protocols::confidential_data_hub::ImageVerifyResponse,
++) -> Result<()> {
++    ensure!(
++        !layers.is_empty()
++            && metadata.source_digest == publisher_digest(reference)?
++            && metadata.layer_digests.len() == layers.len()
++            && metadata.diff_ids.len() == layers.len(),
++        "publisher metadata source or layer count mismatch"
++    );
++    for layer in layers {
++        ensure!(
++            layer.manifest == metadata.manifest_digest
++                && layer.config == metadata.config_digest
++                && metadata.layer_digests.get(layer.index) == Some(&layer.layer)
++                && metadata.diff_ids.get(layer.index) == Some(&layer.diff_id),
++            "publisher manifest and config do not authenticate the prepared layer"
++        );
++    }
++    Ok(())
+ }
+ 
+ fn verify_layers(policy: &Policy, upper: &Storage, lowers: &[&Storage]) -> Result<Vec<Layer>> {
+@@ -596,6 +689,78 @@ mod tests {
+     use ring::signature::{Ed25519KeyPair, KeyPair};
+     use serde_json::json;
+ 
++    #[test]
++    fn publisher_policy_supports_an_explicit_mix_of_signed_and_unsigned_images() {
++        let signed = format!("sha256:{}", "a".repeat(64));
++        let unsigned = format!("sha256:{}", "b".repeat(64));
++        let reference = format!("registry.example/image@{signed}");
++        let mut policy: Policy = serde_json::from_value(json!({
++            "manifests": [signed, unsigned],
++            "public_key": "fixture",
++        }))
++        .unwrap();
++        assert!(policy.validate_publisher_policy().is_ok());
++        assert_eq!(policy.publisher_source(&unsigned).unwrap(), None);
++        policy.publisher_images = Some([(signed.clone(), reference.clone())].into());
++        assert!(policy.validate_publisher_policy().is_err());
++        policy.unsigned_manifests = vec![unsigned.clone()];
++        assert!(policy.validate_publisher_policy().is_ok());
++        assert_eq!(
++            policy.publisher_source(&signed).unwrap(),
++            Some(reference.as_str())
++        );
++        assert_eq!(policy.publisher_source(&unsigned).unwrap(), None);
++        policy.unsigned_manifests.push(signed);
++        assert!(policy.validate_publisher_policy().is_err());
++    }
++
++    #[test]
++    fn publisher_metadata_must_bind_every_prepared_identity() {
++        let digest = |letter: &str| format!("sha256:{}", letter.repeat(64));
++        let layer: Layer = serde_json::from_value(json!({
++            "version": 1, "manifest": digest("b"), "config": digest("c"),
++            "layer": digest("d"), "diff_id": digest("e"), "chain_id": digest("e"),
++            "blob": digest("f"), "size": 16384, "index": 0, "count": 1,
++            "key_ref": format!("fixture:{}", digest("e")),
++            "verity": {"data_blocks": 3, "root": "0".repeat(64), "salt": "1".repeat(64)},
++            "erofs_verity": {"data_blocks": 1, "root": "2".repeat(64), "salt": "0".repeat(64)},
++        }))
++        .unwrap();
++        let metadata = protocols::confidential_data_hub::ImageVerifyResponse {
++            source_digest: digest("a"),
++            manifest_digest: digest("b"),
++            config_digest: digest("c"),
++            layer_digests: vec![digest("d")],
++            diff_ids: vec![digest("e")],
++            ..Default::default()
++        };
++        let reference = format!("registry.example/image@{}", digest("a"));
++        assert!(
++            verify_publisher_metadata(&reference, std::slice::from_ref(&layer), &metadata).is_ok()
++        );
++        for field in ["source", "manifest", "config", "layer", "diff_id", "count"] {
++            let mut changed = metadata.clone();
++            match field {
++                "source" => changed.source_digest = digest("f"),
++                "manifest" => changed.manifest_digest = digest("f"),
++                "config" => changed.config_digest = digest("f"),
++                "layer" => changed.layer_digests[0] = digest("f"),
++                "diff_id" => changed.diff_ids[0] = digest("f"),
++                _ => changed.layer_digests.clear(),
++            }
++            assert!(
++                verify_publisher_metadata(&reference, std::slice::from_ref(&layer), &changed)
++                    .is_err(),
++                "{}",
++                field
++            );
++        }
++        assert!(
++            verify_publisher_metadata("registry.example/image:latest", &[layer], &metadata)
++                .is_err()
++        );
++    }
++
+     #[test]
+     fn signed_layers_require_authorized_manifest_and_overlay_order() {
+         let signing = Ed25519KeyPair::from_seed_unchecked(&[7; 32]).unwrap();
+@@ -610,6 +774,8 @@ mod tests {
+             public_key: STANDARD.encode(signing.public_key()),
+             key_repository: None,
+             allow_builtin_pause: false,
++            publisher_images: None,
++            unsigned_manifests: Vec::new(),
+         };
+         let upper = Storage {
+             driver_options: vec![CONFIDENTIAL_UPPER_MOUNT.into()],
+@@ -641,6 +807,8 @@ mod tests {
+             manifests: vec![manifest.clone()],
+             public_key: policy.public_key.clone(),
+             allow_builtin_pause: false,
++            publisher_images: None,
++            unsigned_manifests: Vec::new(),
+             key_repository: Some("tenant-v1".into()),
+         };
+         let trustee_key = format!(
+@@ -662,6 +830,8 @@ mod tests {
+             public_key: policy.public_key.clone(),
+             key_repository: None,
+             allow_builtin_pause: false,
++            publisher_images: None,
++            unsigned_manifests: Vec::new(),
+         };
+         assert!(verify_layers(&mismatched, &upper, &[&top, &base]).is_err());
+         top.driver_options[0].replace_range(CONFIDENTIAL_LAYER_DESCRIPTOR.len().., "{}");
+diff --git a/src/agent/src/storage/multi_layer_erofs.rs b/src/agent/src/storage/multi_layer_erofs.rs
+index 604f0125e..fe63cf9cb 100644
+--- a/src/agent/src/storage/multi_layer_erofs.rs
++++ b/src/agent/src/storage/multi_layer_erofs.rs
+@@ -261,7 +261,7 @@ pub async fn handle_multi_layer_erofs_group(
+             }),
+             "confidential layers must occupy consecutive partitions in overlay order"
+         );
+-        Some(confidential::verify_group(upper, &erofs_storages)?)
++        Some(confidential::verify_group(upper, &erofs_storages).await?)
+     } else {
+         None
+     };
+diff --git a/src/libs/protocols/protos/confidential_data_hub.proto b/src/libs/protocols/protos/confidential_data_hub.proto
+index 94d300700..eeacd9b27 100644
+--- a/src/libs/protocols/protos/confidential_data_hub.proto
++++ b/src/libs/protocols/protos/confidential_data_hub.proto
+@@ -63,6 +63,18 @@ service GetResourceService {
+ 
+ // ImagePullService is used to pull images from a remote registry
+ // and mount the resulting root filesystems.
++
++// Verify publisher policy and return OCI identities without pulling layers.
++message ImageVerifyRequest { string image_url = 1; }
++message ImageVerifyResponse {
++    string source_digest = 1;
++    string manifest_digest = 2;
++    string config_digest = 3;
++    repeated string layer_digests = 4;
++    repeated string diff_ids = 5;
++}
++
+ service ImagePullService {
++    rpc VerifyImage(ImageVerifyRequest) returns (ImageVerifyResponse) {};
+     rpc PullImage(ImagePullRequest) returns (ImagePullResponse) {};
+ }

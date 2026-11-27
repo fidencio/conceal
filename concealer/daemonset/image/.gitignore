@@ -1,0 +1,4 @@
+/vmlinuz
+/guest.cpio.gz
+/OVMF.inteltdx.fd
+/OVMF.amdsev.fd

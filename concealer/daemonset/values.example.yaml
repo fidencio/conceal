@@ -1,0 +1,55 @@
+# TDX lab values shared by the worker authority examples in README.md.
+# Override image after building and publishing or importing the launcher.
+image: ""
+
+# Import this image on each lab node or use a published image reference.
+devices:
+  plugin:
+    image: localhost/concealer-device-plugin:0.0.0
+
+tee:
+  tdx:
+    resourceName: tdx.intel.com/keys
+    qgsDirectory: /var/run/tdx-qgs
+
+# Small fixture profile for the lab.
+vm:
+  cpus: 2
+  memoryMiB: 2048
+  scratchSize: 1G
+
+worker:
+  maxConcurrentPreparations: 1
+  maxLayerBytes: 268435456
+
+startup:
+  scratchTimeoutSeconds: 900
+
+resources:
+  requests:
+    cpu: "1"
+    memory: 3Gi
+    ephemeral-storage: 1Gi
+  limits:
+    memory: 3Gi
+    ephemeral-storage: 2Gi
+
+keyBroker:
+  trustee:
+    url: https://10.0.2.2:35803
+    keyRepository: conceal-tdx
+
+registry:
+  authority: 10.0.2.2:35801
+  policy:
+    default:
+      - type: reject
+    transports:
+      docker:
+        "10.0.2.2:35801/smoke/image":
+          - type: insecureAcceptAnything
+
+# proxy:
+#   httpProxy: http://proxy.example.com:3128
+#   httpsProxy: http://proxy.example.com:3128
+#   noProxy: ["10.0.2.2"]

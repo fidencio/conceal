@@ -1,0 +1,7 @@
+{
+  "image": "registry.example/team/model@sha256:27ceb8e3079c2de9f35a82710213ed9e9188142621c6d641abc1b686d16867d8",
+  "platform": {
+    "os": "linux",
+    "architecture": "amd64"
+  }
+}

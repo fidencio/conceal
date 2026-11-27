@@ -1,0 +1,20 @@
+{
+  "manifest": "sha256:27ceb8e3079c2de9f35a82710213ed9e9188142621c6d641abc1b686d16867d8",
+  "layers": [
+    {
+      "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
+      "digest": "sha256:129e93ce9c8363f38e4b825bbf4dae568c24953b2efffada27732ae95a712a66",
+      "size": 123
+    }
+  ],
+  "diff_ids": [
+    "sha256:bbaa89b3f19ee6f9bc3cdb751d98f64a91dc2de4e47fdbb576c485f523ae2948"
+  ],
+  "recovery_ids": [
+    "sha256:b4ce7ed55d042e18fa28f1d2e53c9eb91d3a211994e70038000a48786a49f2eb"
+  ],
+  "metadata": [
+    "eyJzY2hlbWFWZXJzaW9uIjoyLCJtZWRpYVR5cGUiOiJhcHBsaWNhdGlvbi92bmQub2NpLmltYWdlLm1hbmlmZXN0LnYxK2pzb24iLCJjb25maWciOnsibWVkaWFUeXBlIjoiYXBwbGljYXRpb24vdm5kLm9jaS5pbWFnZS5jb25maWcudjEranNvbiIsImRpZ2VzdCI6InNoYTI1NjpiOWQ0NzdiNGRhMGRiM2FmODAzNzU5OTU1ZjQ4ZDdmY2U1YTcxN2YwOTk2NWRlYjFkZmRjMDM5OWVlOGM5MWYyIiwic2l6ZSI6MTgxfSwibGF5ZXJzIjpbeyJtZWRpYVR5cGUiOiJhcHBsaWNhdGlvbi92bmQub2NpLmltYWdlLmxheWVyLnYxLnRhcitnemlwIiwiZGlnZXN0Ijoic2hhMjU2OjEyOWU5M2NlOWM4MzYzZjM4ZTRiODI1YmJmNGRhZTU2OGMyNDk1M2IyZWZmZmFkYTI3NzMyYWU5NWE3MTJhNjYiLCJzaXplIjoxMjN9XX0="
+  ],
+  "config": "eyJhcmNoaXRlY3R1cmUiOiJhbWQ2NCIsIm9zIjoibGludXgiLCJjb25maWciOnsiQ21kIjpbIi9leGFtcGxlIl19LCJyb290ZnMiOnsidHlwZSI6ImxheWVycyIsImRpZmZfaWRzIjpbInNoYTI1NjpiYmFhODliM2YxOWVlNmY5YmMzY2RiNzUxZDk4ZjY0YTkxZGMyZGU0ZTQ3ZmRiYjU3NmM0ODVmNTIzYWUyOTQ4Il19fQ=="
+}

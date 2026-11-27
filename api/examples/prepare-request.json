@@ -1,0 +1,6 @@
+{
+  "image": "registry.example/team/model@sha256:27ceb8e3079c2de9f35a82710213ed9e9188142621c6d641abc1b686d16867d8",
+  "manifest": "sha256:27ceb8e3079c2de9f35a82710213ed9e9188142621c6d641abc1b686d16867d8",
+  "layer": "sha256:129e93ce9c8363f38e4b825bbf4dae568c24953b2efffada27732ae95a712a66",
+  "chain_id": "sha256:bbaa89b3f19ee6f9bc3cdb751d98f64a91dc2de4e47fdbb576c485f523ae2948"
+}

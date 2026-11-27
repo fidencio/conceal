@@ -1,0 +1,611 @@
+diff --git a/confidential-data-hub/hub/src/api.rs b/confidential-data-hub/hub/src/api.rs
+index bd276dd1..3dc24e3a 100644
+--- a/confidential-data-hub/hub/src/api.rs
++++ b/confidential-data-hub/hub/src/api.rs
+@@ -30,6 +30,10 @@ pub trait DataHub {
+ 
+     async fn secure_mount(&self, storage: Storage) -> Result<String>;
+ 
++    /// Verify the configured image policy and fetch OCI metadata, without layers.
++    async fn verify_image(&self, image_url: &str)
++        -> Result<image_rs::image::VerifiedImageMetadata>;
++
+     /// Pull image of image url (reference), and place the merged layers in the `bundle_path/rootfs`
+     async fn pull_image(&self, _image_url: &str, _bundle_path: &str) -> Result<String>;
+ }
+diff --git a/confidential-data-hub/hub/src/bin/grpc_server/mod.rs b/confidential-data-hub/hub/src/bin/grpc_server/mod.rs
+index 9f0845fc..1bfb0c90 100644
+--- a/confidential-data-hub/hub/src/bin/grpc_server/mod.rs
++++ b/confidential-data-hub/hub/src/bin/grpc_server/mod.rs
+@@ -23,7 +23,7 @@ use protos::grpc::cdh::{
+         image_pull_service_server::{ImagePullService, ImagePullServiceServer},
+         sealed_secret_service_server::{SealedSecretService, SealedSecretServiceServer},
+         secure_mount_service_server::{SecureMountService, SecureMountServiceServer},
+-        GetResourceRequest, GetResourceResponse, ImagePullRequest, ImagePullResponse,
++        GetResourceRequest, GetResourceResponse, ImagePullRequest, ImagePullResponse, ImageVerifyRequest, ImageVerifyResponse,
+         SecureMountRequest, SecureMountResponse, UnsealSecretInput, UnsealSecretOutput,
+     },
+     keyprovider::{
+@@ -122,6 +122,18 @@ impl SecureMountService for Cdh {
+ 
+ #[tonic::async_trait]
+ impl ImagePullService for Cdh {
++    async fn verify_image(&self, request: Request<ImageVerifyRequest>) -> Result<Response<ImageVerifyResponse>, Status> {
++        let verified = self.inner.verify_image(&request.into_inner().image_url).await
++            .map_err(|_| Status::permission_denied("guest image policy verification failed"))?;
++        Result::Ok(Response::new(ImageVerifyResponse {
++            source_digest: verified.source_digest,
++            manifest_digest: verified.manifest_digest,
++            config_digest: verified.config_digest,
++            layer_digests: verified.layer_digests,
++            diff_ids: verified.diff_ids,
++        }))
++    }
++
+     async fn pull_image(
+         &self,
+         request: Request<ImagePullRequest>,
+diff --git a/confidential-data-hub/hub/src/bin/ttrpc_server/mod.rs b/confidential-data-hub/hub/src/bin/ttrpc_server/mod.rs
+index 14172179..ec966dc2 100644
+--- a/confidential-data-hub/hub/src/bin/ttrpc_server/mod.rs
++++ b/confidential-data-hub/hub/src/bin/ttrpc_server/mod.rs
+@@ -16,7 +16,7 @@ use ttrpc::{asynchronous::TtrpcContext, Code, Error, Status};
+ 
+ use protos::ttrpc::cdh::{
+     api::{
+-        GetResourceRequest, GetResourceResponse, ImagePullRequest, ImagePullResponse,
++        GetResourceRequest, GetResourceResponse, ImagePullRequest, ImagePullResponse, ImageVerifyRequest, ImageVerifyResponse,
+         SecureMountRequest, SecureMountResponse, UnsealSecretInput, UnsealSecretOutput,
+     },
+     api_ttrpc::{GetResourceService, ImagePullService, SealedSecretService, SecureMountService},
+@@ -178,6 +178,23 @@ impl SecureMountService for Server {
+ 
+ #[async_trait]
+ impl ImagePullService for Server {
++    async fn verify_image(&self, _ctx: &TtrpcContext, req: ImageVerifyRequest) -> ::ttrpc::Result<ImageVerifyResponse> {
++        let verified = self.hub.verify_image(&req.image_url).await.map_err(|_| {
++            let mut status = Status::new();
++            status.set_code(Code::PERMISSION_DENIED);
++            status.set_message("guest image policy verification failed".into());
++            Error::RpcStatus(status)
++        })?;
++        Ok(ImageVerifyResponse {
++            source_digest: verified.source_digest,
++            manifest_digest: verified.manifest_digest,
++            config_digest: verified.config_digest,
++            layer_digests: verified.layer_digests,
++            diff_ids: verified.diff_ids,
++            ..Default::default()
++        })
++    }
++
+     async fn pull_image(
+         &self,
+         _ctx: &TtrpcContext,
+diff --git a/confidential-data-hub/hub/src/hub.rs b/confidential-data-hub/hub/src/hub.rs
+index 596c679d..8eed5cd6 100644
+--- a/confidential-data-hub/hub/src/hub.rs
++++ b/confidential-data-hub/hub/src/hub.rs
+@@ -95,6 +95,20 @@ impl DataHub for Hub {
+         Ok(res)
+     }
+ 
++    async fn verify_image(
++        &self,
++        image_url: &str,
++    ) -> Result<image_rs::image::VerifiedImageMetadata> {
++        let client = self
++            .image_client
++            .get_or_try_init(
++                || async move { initialize_image_client(self.config.image.clone()).await },
++            )
++            .await?;
++        let metadata = client.lock().await.verify_image_metadata(image_url).await?;
++        Ok(metadata)
++    }
++
+     async fn pull_image(&self, image_url: &str, bundle_path: &str) -> Result<String> {
+         let client = self
+             .image_client
+diff --git a/image-rs/src/image.rs b/image-rs/src/image.rs
+index f04d5e0c..c87e64b2 100644
+--- a/image-rs/src/image.rs
++++ b/image-rs/src/image.rs
+@@ -166,6 +166,17 @@ pub struct ImageInfo {
+     pub manifest_digest: String,
+ }
+ 
++/// Authenticated OCI identities, without downloading or unpacking image layers.
++/// Callers must still authenticate the layer bytes or a trusted transformation.
++#[derive(Debug, Clone, PartialEq)]
++pub struct VerifiedImageMetadata {
++    pub source_digest: String,
++    pub manifest_digest: String,
++    pub config_digest: String,
++    pub layer_digests: Vec<String>,
++    pub diff_ids: Vec<String>,
++}
++
+ /// The`image-rs` client will support OCI image
+ /// pulling, image signing verfication, image layer
+ /// decryption/unpack/store and management.
+@@ -238,6 +249,97 @@ impl ImageClient {
+         }
+     }
+ 
++    /// Apply the configured guest image policy to a digest-pinned image and
++    /// return authenticated manifest/config identities. This never consults the
++    /// prepared-image cache or calls the layer download/unpack path. Missing
++    /// security policy is an error, unlike the optional policy in pull_image.
++    pub async fn verify_image_metadata(
++        &self,
++        image_url: &str,
++    ) -> PullImageResult<VerifiedImageMetadata> {
++        self.verify_image_metadata_inner(image_url)
++            .await
++            .map_err(|source| PullImageError::Internal { source })
++    }
++
++    async fn verify_image_metadata_inner(
++        &self,
++        image_url: &str,
++    ) -> anyhow::Result<VerifiedImageMetadata> {
++        use anyhow::ensure;
++        use sha2::{Digest, Sha256};
++
++        let validator = self
++            .signature_validator
++            .as_ref()
++            .context("metadata verification requires an image security policy")?;
++        let reference = Reference::try_from(image_url)?;
++        let source_digest = reference
++            .digest()
++            .context("metadata verification requires a digest-pinned image")?
++            .to_owned();
++        // Preserve registry block rules, and verify only the exact HTTPS
++        // origin. A mirror must not silently change publisher-policy scope.
++        let task = match &self.registry_handler {
++            Some(handler) => handler
++                .process(reference.clone())?
++                .into_iter()
++                .find(|task| task.image_reference.whole() == reference.whole() && !task.use_http)
++                .context("metadata verification requires an allowed HTTPS source origin")?,
++            None => ImagePullTask {
++                image_reference: reference,
++                use_http: false,
++                task_type: TaskType::Origininal,
++            },
++        };
++        let auth = match &self.registry_auth {
++            Some(config) => {
++                config
++                    .credential_for_reference(&task.image_reference)
++                    .await?
++            }
++            None => RegistryAuth::Anonymous,
++        };
++        let mut client = self.new_pull_client(&task, &auth)?;
++        let (manifest, manifest_digest, config, list_digest) = client.pull_manifest().await?;
++        ensure!(
++            list_digest.as_ref().unwrap_or(&manifest_digest) == &source_digest,
++            "verified image differs from the requested source digest"
++        );
++        validator
++            .check_required_cosign_signature(
++                image_url,
++                &manifest_digest,
++                list_digest.as_deref(),
++                &auth,
++            )
++            .await?;
++        ensure!(
++            manifest.config.digest
++                == format!("sha256:{}", hex::encode(Sha256::digest(config.as_bytes()))),
++            "verified image config digest mismatch"
++        );
++        let config = ImageConfiguration::from_reader(config.as_bytes())?;
++        let diff_ids = config.rootfs().diff_ids().clone();
++        ensure!(
++            !manifest.layers.is_empty()
++                && manifest.layers.len() <= 128
++                && manifest.layers.len() == diff_ids.len(),
++            "invalid verified image layer count"
++        );
++        Ok(VerifiedImageMetadata {
++            source_digest,
++            manifest_digest,
++            config_digest: manifest.config.digest,
++            layer_digests: manifest
++                .layers
++                .into_iter()
++                .map(|layer| layer.digest)
++                .collect(),
++            diff_ids,
++        })
++    }
++
+     /// pull_image pulls an image with optional auth info and decrypt config
+     /// and store the pulled data under user defined work_dir/layers.
+     /// It will return the image ID with prepared bundle: a rootfs directory,
+@@ -582,6 +684,162 @@ mod tests {
+     use std::fs;
+     use test_utils::assert_retry;
+ 
++    #[tokio::test]
++    async fn metadata_verification_without_policy_fails_before_network() {
++        let work = tempfile::tempdir().unwrap();
++        let client = ImageClient::new(work.path().to_path_buf());
++        let error = client
++            .verify_image_metadata("invalid reference")
++            .await
++            .unwrap_err();
++        assert!(format!("{error:?}").contains("requires an image security policy"));
++        assert!(client.meta_store.read().await.image_db.is_empty());
++    }
++
++    #[cfg(feature = "signature-cosign")]
++    #[ignore = "requires python3 and openssl loopback TLS registry fixture"]
++    #[tokio::test]
++    async fn metadata_verification_cosign_without_image_layers() {
++        use sha2::{Digest, Sha256};
++        use std::io::{BufRead, BufReader};
++        use std::process::{Child, Command, Stdio};
++
++        struct Registry(Child);
++        impl Drop for Registry {
++            fn drop(&mut self) {
++                let _ = self.0.kill();
++                let _ = self.0.wait();
++            }
++        }
++        fn resource(work: &Path, uri: &str, data: &[u8]) -> PathBuf {
++            let directory = work.join("image-security/kbs");
++            fs::create_dir_all(&directory).unwrap();
++            let path = directory.join(hex::encode(Sha256::digest(uri.as_bytes())));
++            fs::write(&path, data).unwrap();
++            path
++        }
++        let registry_dir = tempfile::tempdir().unwrap();
++        let script =
++            Path::new(env!("CARGO_MANIFEST_DIR")).join("test_data/signature/metadata_registry.py");
++        let mut registry = Registry(
++            Command::new("python3")
++                .arg(script)
++                .arg(registry_dir.path())
++                .stdout(Stdio::piped())
++                .stderr(Stdio::null())
++                .spawn()
++                .unwrap(),
++        );
++        let mut line = String::new();
++        BufReader::new(registry.0.stdout.take().unwrap())
++            .read_line(&mut line)
++            .unwrap();
++        let fixture: serde_json::Value = serde_json::from_str(&line).expect("start TLS registry");
++        let repository = fixture["repository"].as_str().unwrap();
++        let manifest = fixture["manifest"].as_str().unwrap();
++        let index = fixture["index"].as_str().unwrap();
++        let work = tempfile::tempdir().unwrap();
++        let key_uri = "kbs:///default/sig-public-key/test";
++        let policy_uri = "kbs:///default/security-policy/test";
++        let key_path = resource(
++            work.path(),
++            key_uri,
++            &fs::read(registry_dir.path().join("publisher.pub")).unwrap(),
++        );
++        let policy = serde_json::json!({"default":[{"type":"reject"}],
++            "transports":{"docker":{repository:[{"type":"sigstoreSigned","keyPath":key_uri,
++                "signedIdentity":{"type":"matchRepository"}}]}}});
++        // Preloaded public KBS resources exercise the documented URI/policy
++        // configuration without requiring a hardware attestation service.
++        resource(
++            work.path(),
++            policy_uri,
++            &serde_json::to_vec(&policy).unwrap(),
++        );
++        let mut config = ImageConfig::new(work.path().to_path_buf());
++        config.image_security_policy_uri = Some(policy_uri.into());
++        config.image_security_policy =
++            Some(r#"{"default":[{"type":"insecureAcceptAnything"}]}"#.into());
++        config.extra_root_certificates =
++            vec![fs::read_to_string(registry_dir.path().join("tls.pem")).unwrap()];
++        let client = crate::builder::ClientBuilder::from(config)
++            .build()
++            .await
++            .unwrap();
++        for source in [manifest, index] {
++            let metadata = client
++                .verify_image_metadata(&format!("{repository}@{source}"))
++                .await
++                .unwrap();
++            assert_eq!(metadata.source_digest, source);
++            assert_eq!(metadata.manifest_digest, manifest);
++            assert_eq!(metadata.config_digest, fixture["config"].as_str().unwrap());
++            assert_eq!(
++                metadata.layer_digests,
++                vec![fixture["layer"].as_str().unwrap()]
++            );
++            assert_eq!(metadata.diff_ids, metadata.layer_digests);
++        }
++        for mode in ["unsigned", "bad-signature", "wrong-digest", "bad-config"] {
++            fs::write(registry_dir.path().join("mode"), mode).unwrap();
++            assert!(
++                client
++                    .verify_image_metadata(&format!("{repository}@{manifest}"))
++                    .await
++                    .is_err(),
++                "{mode}"
++            );
++        }
++        fs::write(registry_dir.path().join("mode"), "valid").unwrap();
++        fs::write(
++            key_path,
++            fs::read(registry_dir.path().join("other.pub")).unwrap(),
++        )
++        .unwrap();
++        assert!(client
++            .verify_image_metadata(&format!("{repository}@{manifest}"))
++            .await
++            .is_err());
++        let permissive_work = tempfile::tempdir().unwrap();
++        let mut permissive = ImageConfig::new(permissive_work.path().to_path_buf());
++        permissive.image_security_policy =
++            Some(r#"{"default":[{"type":"insecureAcceptAnything"}]}"#.into());
++        permissive.extra_root_certificates =
++            vec![fs::read_to_string(registry_dir.path().join("tls.pem")).unwrap()];
++        let permissive_client = crate::builder::ClientBuilder::from(permissive)
++            .build()
++            .await
++            .unwrap();
++        let error = permissive_client
++            .verify_image_metadata(&format!("{repository}@{manifest}"))
++            .await
++            .unwrap_err();
++        assert!(format!("{error:?}").contains("requires an applicable sigstoreSigned rule"));
++        assert!(!registry_dir.path().join("image-layer-requested").exists());
++        assert!(client.meta_store.read().await.image_db.is_empty());
++    }
++
++    #[tokio::test]
++    async fn metadata_verification_respects_registry_blocking() {
++        let work = tempfile::tempdir().unwrap();
++        let mut config = ImageConfig::new(work.path().to_path_buf());
++        config.image_security_policy =
++            Some(r#"{"default":[{"type":"insecureAcceptAnything"}]}"#.into());
++        config.registry_config = Some(
++            serde_json::from_value(serde_json::json!({
++                "registry":[{"prefix":"blocked.example","blocked":true}]
++            }))
++            .unwrap(),
++        );
++        let client = crate::builder::ClientBuilder::from(config)
++            .build()
++            .await
++            .unwrap();
++        let reference = format!("blocked.example/image@sha256:{}", "a".repeat(64));
++        let error = client.verify_image_metadata(&reference).await.unwrap_err();
++        assert!(format!("{error:?}").contains("blocked by registry rule"));
++    }
++
+     #[tokio::test]
+     async fn test_pull_image() {
+         let work_dir = tempfile::tempdir().unwrap();
+diff --git a/image-rs/src/signature/mod.rs b/image-rs/src/signature/mod.rs
+index 7bd3a96a..01f4e023 100644
+--- a/image-rs/src/signature/mod.rs
++++ b/image-rs/src/signature/mod.rs
+@@ -125,6 +125,41 @@ impl SignatureValidator {
+         image_digest: &str,
+         manifest_list_digest: Option<&str>,
+         auth: &RegistryAuth,
++    ) -> SignatureResult<()> {
++        self.check_requirements(
++            image_reference,
++            image_digest,
++            manifest_list_digest,
++            auth,
++            false,
++        )
++        .await
++    }
++
++    pub(crate) async fn check_required_cosign_signature(
++        &self,
++        image_reference: &str,
++        image_digest: &str,
++        manifest_list_digest: Option<&str>,
++        auth: &RegistryAuth,
++    ) -> SignatureResult<()> {
++        self.check_requirements(
++            image_reference,
++            image_digest,
++            manifest_list_digest,
++            auth,
++            true,
++        )
++        .await
++    }
++
++    async fn check_requirements(
++        &self,
++        image_reference: &str,
++        image_digest: &str,
++        manifest_list_digest: Option<&str>,
++        auth: &RegistryAuth,
++        require_cosign: bool,
+     ) -> SignatureResult<()> {
+         let reference = oci_client::Reference::try_from(image_reference)
+             .map_err(|_| SignatureError::IllegalImageReference(image_reference.to_string()))?;
+@@ -141,6 +176,17 @@ impl SignatureValidator {
+ 
+         // Get the policy set that matches the image.
+         let reqs = self.policy.requirements_for_image(&image);
++        if require_cosign
++            && !reqs
++                .iter()
++                .any(|req| matches!(req, PolicyReqType::Cosign(_)))
++        {
++            return Err(SignatureError::DeniedByPolicy {
++                source: anyhow::anyhow!(
++                    "publisher verification requires an applicable sigstoreSigned rule"
++                ),
++            });
++        }
+         if reqs.is_empty() {
+             // Note that if no policy covers the image, the image is considered to be allowed.
+             return Ok(());
+diff --git a/image-rs/test_data/signature/metadata_registry.py b/image-rs/test_data/signature/metadata_registry.py
+new file mode 100644
+index 00000000..7d1d981d
+--- /dev/null
++++ b/image-rs/test_data/signature/metadata_registry.py
+@@ -0,0 +1,123 @@
++# Copyright (c) 2026 Confidential Containers Contributors
++# SPDX-License-Identifier: Apache-2.0
++
++"""Loopback TLS registry for the metadata-only verification test; no image data."""
++
++import base64
++import hashlib
++import http.server
++import json
++from pathlib import Path
++import platform
++import ssl
++import subprocess
++import sys
++
++root = Path(sys.argv[1])
++
++
++def openssl(*args, data=None):
++    return subprocess.run(
++        ["openssl", *args], input=data, capture_output=True, check=True
++    ).stdout
++
++
++openssl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
++        "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1",
++        "-keyout", str(root / "tls.key"), "-out", str(root / "tls.pem"))
++for name in ("publisher", "other"):
++    openssl("genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-256",
++            "-out", str(root / (name + ".key")))
++    public = openssl("pkey", "-in", str(root / (name + ".key")), "-pubout")
++    (root / (name + ".pub")).write_bytes(public)
++
++
++def encode(value):
++    return json.dumps(value, separators=(",", ":")).encode()
++
++
++def digest(raw):
++    return "sha256:" + hashlib.sha256(raw).hexdigest()
++
++
++def descriptor(raw, media):
++    return {"mediaType": media, "digest": digest(raw), "size": len(raw)}
++
++
++layer = b"Image layer bytes must never be fetched by metadata verification"
++config = encode({"architecture": "arm64" if platform.machine() == "aarch64" else "amd64",
++                 "os": "linux", "rootfs": {"type": "layers", "diff_ids": [digest(layer)]}})
++manifest_type = "application/vnd.oci.image.manifest.v1+json"
++index_type = "application/vnd.oci.image.index.v1+json"
++manifest = encode({"schemaVersion": 2, "mediaType": manifest_type,
++                   "config": descriptor(config, "application/vnd.oci.image.config.v1+json"),
++                   "layers": [descriptor(layer, "application/vnd.oci.image.layer.v1.tar")]})
++child = descriptor(manifest, manifest_type)
++child["platform"] = {"architecture": json.loads(config)["architecture"], "os": "linux"}
++index = encode({"schemaVersion": 2, "mediaType": index_type, "manifests": [child]})
++
++
++class Registry(http.server.BaseHTTPRequestHandler):
++    def log_message(self, *_):
++        pass
++
++    def do_HEAD(self):
++        self.do_GET()
++
++    def do_GET(self):
++        mode = (root / "mode").read_text() if (root / "mode").exists() else "valid"
++        raw, media = None, "application/octet-stream"
++        name = self.path.rsplit("/", 1)[-1]
++        if self.path == "/v2/":
++            raw = b"{}"
++        elif "/manifests/" in self.path:
++            if name in signature_manifests:
++                raw, media = signature_manifests[name], manifest_type
++            elif name == digest(manifest):
++                raw, media = manifest, manifest_type
++            elif name == digest(index):
++                raw, media = index, index_type
++            elif name.startswith("sha256-") and name.endswith(".sig") and mode != "unsigned":
++                subject = "sha256:" + name[7:-4]
++                payload = encode({"critical": {"identity": {"docker-reference": repository},
++                    "image": {"docker-manifest-digest": digest(b"other image") if mode == "wrong-digest" else subject},
++                    "type": "cosign container image signature"}, "optional": None})
++                signature = openssl("dgst", "-sha256", "-sign", str(root / "publisher.key"), data=payload)
++                if mode == "bad-signature":
++                    signature = bytes([signature[0] ^ 1]) + signature[1:]
++                desc = descriptor(payload, "application/vnd.dev.cosign.simplesigning.v1+json")
++                desc["annotations"] = {"dev.cosignproject.cosign/signature": base64.b64encode(signature).decode()}
++                raw, media = encode({"schemaVersion": 2, "mediaType": manifest_type,
++                    "config": descriptor(b"{}", "application/vnd.oci.image.config.v1+json"), "layers": [desc]}), manifest_type
++                blobs[digest(payload)] = payload
++                signature_manifests[digest(raw)] = raw
++        elif "/blobs/" in self.path:
++            raw = blobs.get(name)
++            if name == digest(config) and mode == "bad-config":
++                raw = config + b" "
++            if name == digest(layer):
++                (root / "image-layer-requested").write_text("verification downloaded image data")
++        if "/blobs/" in self.path and raw is None:
++            raw = blobs.get(name)
++        if raw is None:
++            self.send_error(404)
++            return
++        self.send_response(200)
++        self.send_header("Content-Type", media)
++        self.send_header("Content-Length", str(len(raw)))
++        self.send_header("Docker-Content-Digest", digest(raw))
++        self.end_headers()
++        if self.command != "HEAD":
++            self.wfile.write(raw)
++
++
++blobs = {digest(config): config, digest(b"{}"): b"{}"}
++signature_manifests = {}
++server = http.server.HTTPServer(("127.0.0.1", 0), Registry)
++repository = "127.0.0.1:%d/image" % server.server_port
++context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
++context.load_cert_chain(root / "tls.pem", root / "tls.key")
++server.socket = context.wrap_socket(server.socket, server_side=True)
++print(json.dumps({"repository": repository, "manifest": digest(manifest),
++                  "index": digest(index), "config": digest(config), "layer": digest(layer)}), flush=True)
++server.serve_forever()
+diff --git a/protos/protos/confidential-data-hub/api.proto b/protos/protos/confidential-data-hub/api.proto
+index 39b56788..99a92c6f 100644
+--- a/protos/protos/confidential-data-hub/api.proto
++++ b/protos/protos/confidential-data-hub/api.proto
+@@ -50,6 +50,20 @@ service SecureMountService {
+     rpc SecureMount(SecureMountRequest) returns (SecureMountResponse) {};
+ }
+ 
++// Policy verification and metadata fetch only; no layer download or mount.
++message ImageVerifyRequest {
++    string image_url = 1;
++}
++
++message ImageVerifyResponse {
++    string source_digest = 1;
++    string manifest_digest = 2;
++    string config_digest = 3;
++    repeated string layer_digests = 4;
++    repeated string diff_ids = 5;
++}
++
+ service ImagePullService {
++    rpc VerifyImage(ImageVerifyRequest) returns (ImageVerifyResponse) {};
+     rpc PullImage(ImagePullRequest) returns (ImagePullResponse) {};
+ }
+\ No newline at end of file

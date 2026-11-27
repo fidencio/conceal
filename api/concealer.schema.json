@@ -1,0 +1,295 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Concealer experimental exchange structures",
+  "description": "Select a definition by fragment. Authorization, digest checks, array relationships, request limits and signature verification are additional requirements in README.md.",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/resolveRequest"
+    },
+    {
+      "$ref": "#/$defs/layerRequest"
+    },
+    {
+      "$ref": "#/$defs/resolution"
+    },
+    {
+      "$ref": "#/$defs/layerDescriptor"
+    },
+    {
+      "$ref": "#/$defs/signedEnvelope"
+    }
+  ],
+  "$defs": {
+    "digest": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "hex64": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "base64": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$",
+      "contentEncoding": "base64"
+    },
+    "platform": {
+      "type": "object",
+      "properties": {
+        "os": {
+          "type": "string",
+          "minLength": 1
+        },
+        "architecture": {
+          "type": "string",
+          "minLength": 1
+        },
+        "variant": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "os",
+        "architecture"
+      ]
+    },
+    "sourceDescriptor": {
+      "type": "object",
+      "properties": {
+        "mediaType": {
+          "type": "string",
+          "minLength": 1
+        },
+        "digest": {
+          "$ref": "#/$defs/digest"
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "annotations": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "mediaType",
+        "digest",
+        "size"
+      ]
+    },
+    "resolveRequest": {
+      "type": "object",
+      "properties": {
+        "image": {
+          "type": "string",
+          "minLength": 1
+        },
+        "platform": {
+          "$ref": "#/$defs/platform"
+        }
+      },
+      "required": [
+        "image",
+        "platform"
+      ]
+    },
+    "layerRequest": {
+      "type": "object",
+      "properties": {
+        "image": {
+          "type": "string",
+          "minLength": 1
+        },
+        "manifest": {
+          "$ref": "#/$defs/digest"
+        },
+        "layer": {
+          "$ref": "#/$defs/digest"
+        },
+        "chain_id": {
+          "$ref": "#/$defs/digest"
+        },
+        "backing": {
+          "$ref": "#/$defs/digest"
+        },
+        "recovery": {
+          "$ref": "#/$defs/base64"
+        },
+        "source_indexes": {
+          "type": "array",
+          "maxItems": 7,
+          "items": {
+            "$ref": "#/$defs/base64"
+          }
+        }
+      },
+      "required": [
+        "image",
+        "manifest",
+        "layer",
+        "chain_id"
+      ],
+      "dependentRequired": {
+        "backing": [
+          "recovery"
+        ],
+        "recovery": [
+          "backing"
+        ]
+      }
+    },
+    "resolution": {
+      "type": "object",
+      "properties": {
+        "manifest": {
+          "$ref": "#/$defs/digest"
+        },
+        "layers": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/sourceDescriptor"
+          }
+        },
+        "diff_ids": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/digest"
+          }
+        },
+        "recovery_ids": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/digest"
+          }
+        },
+        "metadata": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 8,
+          "items": {
+            "$ref": "#/$defs/base64"
+          }
+        },
+        "config": {
+          "$ref": "#/$defs/base64"
+        }
+      },
+      "required": [
+        "manifest",
+        "layers",
+        "diff_ids",
+        "recovery_ids",
+        "metadata",
+        "config"
+      ]
+    },
+    "layerDescriptor": {
+      "type": "object",
+      "properties": {
+        "manifest": {
+          "$ref": "#/$defs/digest"
+        },
+        "config": {
+          "$ref": "#/$defs/digest"
+        },
+        "layer": {
+          "$ref": "#/$defs/digest"
+        },
+        "diff_id": {
+          "$ref": "#/$defs/digest"
+        },
+        "chain_id": {
+          "$ref": "#/$defs/digest"
+        },
+        "blob": {
+          "$ref": "#/$defs/digest"
+        },
+        "version": {
+          "const": 1
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 8192,
+          "multipleOf": 4096
+        },
+        "key_ref": {
+          "type": "string",
+          "pattern": "^kbs:///[A-Za-z0-9_-]+/confidential-layer/[0-9a-f]{64}$"
+        },
+        "index": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "count": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "verity": {
+          "$ref": "#/$defs/verityGeometry"
+        },
+        "erofs_verity": {
+          "$ref": "#/$defs/verityGeometry"
+        }
+      },
+      "required": [
+        "manifest",
+        "config",
+        "layer",
+        "diff_id",
+        "chain_id",
+        "blob",
+        "version",
+        "size",
+        "key_ref",
+        "index",
+        "count",
+        "verity",
+        "erofs_verity"
+      ],
+      "additionalProperties": false
+    },
+    "verityGeometry": {
+      "type": "object",
+      "properties": {
+        "data_blocks": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "root": {
+          "$ref": "#/$defs/hex64"
+        },
+        "salt": {
+          "$ref": "#/$defs/hex64"
+        }
+      },
+      "required": [
+        "data_blocks",
+        "root",
+        "salt"
+      ],
+      "additionalProperties": false
+    },
+    "signedEnvelope": {
+      "type": "object",
+      "properties": {
+        "payload": {
+          "$ref": "#/$defs/base64"
+        },
+        "signature": {
+          "$ref": "#/$defs/base64"
+        }
+      },
+      "required": [
+        "payload",
+        "signature"
+      ]
+    }
+  }
+}

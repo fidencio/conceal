@@ -1,0 +1,105 @@
+image: ""
+boot:
+  kernelSHA256: ""
+  initramfsSHA256: ""
+  firmwareSHA256: ""
+imagePullPolicy: IfNotPresent
+imagePullSecrets: []
+# Helm creates this RuntimeClass. The CRI handler must exist on the selected nodes.
+runtimeClassName: concealer
+runtimeHandler: runc
+nodeSelector:
+  kubernetes.io/arch: amd64
+  conceal.io/concealer: "true"
+tolerations: []
+# Publish one Concealer slot per eligible node using NFD.
+singleton:
+  manageNodeFeatureRule: true
+devices:
+  # One allocation injects /dev/kvm and also /dev/sev on SNP.
+  kvmResourceName: conceal.io/kvm
+  plugin:
+    enabled: true
+    image: ""
+  # Numeric groups required by the node's KVM device and TDX QGS socket.
+  supplementalGroups: []
+# Select one TEE. The resource names below match the Kata/KRAB pools.
+tee: {}
+# tee:
+#   tdx:
+#     resourceName: tdx.intel.com/keys
+#     qgsDirectory: /var/run/tdx-qgs
+#   snp:
+#     resourceName: sev-snp.amd.com/esids
+#     cbitpos: 51
+#     reducedPhysBits: 1
+
+vm:
+  # Sized for three concurrent preparations with a layer limit of 80 GiB.
+  cpus: 8
+  memoryMiB: 16384
+  scratchSize: 512G
+  port: 35802
+  hostPort: 35802
+  kernelArgs: console=null rdinit=/init systemd.unit=concealer.target net.ifnames=0 panic=1
+
+worker:
+  # Size scratch for every slot before raising this limit.
+  maxConcurrentPreparations: 3
+  maxConcurrentResolutions: 8
+  # May use up to two copies per preparation slot.
+  maxLayerBytes: 85899345920
+  # Owner-approved access policy measured into the guest. Public inputs only.
+  authorization:
+    clientCAPEM: ""
+    grants: []
+
+startup:
+  scratchTimeoutSeconds: 3600
+
+resources:
+  requests:
+    cpu: "8"
+    memory: 24Gi
+    ephemeral-storage: 544Gi
+  limits:
+    memory: 24Gi
+    ephemeral-storage: 560Gi
+
+# CoCo Trustee key broker.
+keyBroker:
+  trustee:
+    url: ""
+    caPEM: ""
+    keyRepository: ""
+    registryAuthURI: ""
+
+# Outbound proxy for components running inside the VM.
+proxy:
+  httpProxy: ""
+  httpsProxy: ""
+  noProxy: []
+
+registry:
+  authority: ""
+  caPEM: ""
+  network:
+    tokenURLs: []
+    storageOrigins: []
+  # Source registry policy for the selective downloader.
+  policy: {}
+
+# Configure exactly one of vault, openbao, or trustee under workerAuthority.
+# Supply public inputs and resource URIs.
+workerAuthority: {}
+
+tls:
+  caPEM: ""
+
+network:
+  subnet: 10.0.2.0/24
+  gateway: 10.0.2.2
+  address: 10.0.2.15
+  dns: 10.0.2.3
+  # Optional IPv6 network alongside the IPv4 worker forwarding path.
+  ipv6: {}

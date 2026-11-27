@@ -1,0 +1,277 @@
+diff --git a/integration-tests/src/common.rs b/integration-tests/src/common.rs
+index e1d22cb..ed82606 100644
+--- a/integration-tests/src/common.rs
++++ b/integration-tests/src/common.rs
+@@ -326,6 +326,7 @@ impl TestHarness {
+         };
+ 
+         let kbs_config = KbsConfig {
++            external_resource_routes: Default::default(),
+             attestation_token: AttestationTokenVerifierConfig {
+                 trusted_certs_paths: vec![],
+                 insecure_header_jwk: true,
+diff --git a/kbs/src/api_server.rs b/kbs/src/api_server.rs
+index 4fe64b6..0fd1624 100644
+--- a/kbs/src/api_server.rs
++++ b/kbs/src/api_server.rs
+@@ -82,6 +82,8 @@ impl ApiServer {
+     }
+ 
+     pub async fn new(config: KbsConfig) -> Result<Self> {
++        validate_external_resource_routes(&config)
++            .map_err(|source| Error::PluginManagerInitialization { source })?;
+         let storage_provider =
+             key_value_storage::KvStorageProvider::new(config.storage_backend.clone());
+         info!(
+@@ -211,6 +213,82 @@ impl ApiServer {
+     }
+ }
+ 
++fn validate_external_resource_routes(config: &KbsConfig) -> anyhow::Result<()> {
++    let segments = |value: &str| {
++        !value.is_empty()
++            && value
++                .bytes()
++                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
++    };
++    for (repository, resources) in &config.external_resource_routes {
++        for (resource_type, backend) in resources {
++            let registered = config.plugins.iter().any(|entry| match entry {
++                #[cfg(feature = "external-plugin")]
++                crate::plugins::PluginsConfig::ExternalPlugin(external) => {
++                    external.backends.iter().any(|item| item.name == *backend)
++                }
++                _ => false,
++            });
++            anyhow::ensure!(
++                segments(repository) && segments(resource_type) && segments(backend) && registered,
++                "external resource route requires valid path segments and a registered backend"
++            );
++        }
++    }
++    Ok(())
++}
++
++fn external_resource_backend<'a>(
++    config: &'a KbsConfig,
++    plugin: &str,
++    path: &[&str],
++) -> Option<&'a str> {
++    let [repository, resource_type, _] = path else {
++        return None;
++    };
++    if plugin != "resource" {
++        return None;
++    }
++    config
++        .external_resource_routes
++        .get(*repository)?
++        .get(*resource_type)
++        .map(String::as_str)
++}
++
++#[cfg(test)]
++mod external_resource_route_tests {
++    use super::*;
++
++    #[test]
++    fn external_resource_routes_are_scoped_by_repository_and_type() {
++        let config = KbsConfig {
++            external_resource_routes: [(
++                "model-v1".into(),
++                [("confidential-layer".into(), "concealer".into())].into(),
++            )]
++            .into(),
++            ..Default::default()
++        };
++        assert_eq!(
++            external_resource_backend(
++                &config,
++                "resource",
++                &["model-v1", "confidential-layer", "id"]
++            ),
++            Some("concealer")
++        );
++        for (plugin, path) in [
++            ("resource", ["model-v2", "confidential-layer", "id"]),
++            ("resource", ["model-v1", "worker-identity", "id"]),
++            ("external", ["model-v1", "confidential-layer", "id"]),
++        ] {
++            assert_eq!(external_resource_backend(&config, plugin, &path), None);
++        }
++        assert!(validate_external_resource_routes(&config).is_err());
++    }
++}
++
+ /// APIs
+ pub(crate) async fn api(
+     request: HttpRequest,
+@@ -238,6 +316,16 @@ pub(crate) async fn api(
+         _ => &[],
+     };
+ 
++    // The internal dispatch path cannot be reached through the public
++    // external plugin endpoint under a different policy.
++    if plugin == "external" && resource_path.get(1) == Some(&"_resource") {
++        return Err(Error::PolicyDeny);
++    }
++    let external_backend = external_resource_backend(&core.config, plugin, resource_path);
++    if external_backend.is_some() && request.method() != Method::GET {
++        return Err(Error::PolicyDeny);
++    }
++
+     let query = query.into_inner();
+     let policy_data = json!(
+         {
+@@ -466,20 +554,41 @@ pub(crate) async fn api(
+                     }
+                 }
+ 
+-                let response = plugin
+-                    .handle(
+-                        &body,
+-                        &query,
+-                        resource_path,
+-                        request.method(),
+-                        init_data,
+-                        &trustee_extensions,
+-                    )
+-                    .await?;
+-
+-                if plugin
+-                    .encrypted(&body, &query, resource_path, request.method())
+-                    .await?
++                let response = if let Some(backend) = external_backend {
++                    let external = core.plugin_manager.get("external").ok_or_else(|| {
++                        Error::PluginNotFound {
++                            plugin_name: "external".to_string(),
++                        }
++                    })?;
++                    let mut delegated_path = vec![backend, "_resource"];
++                    delegated_path.extend_from_slice(resource_path);
++                    external
++                        .handle(
++                            &body,
++                            &query,
++                            &delegated_path,
++                            request.method(),
++                            init_data,
++                            &trustee_extensions,
++                        )
++                        .await?
++                } else {
++                    plugin
++                        .handle(
++                            &body,
++                            &query,
++                            resource_path,
++                            request.method(),
++                            init_data,
++                            &trustee_extensions,
++                        )
++                        .await?
++                };
++
++                if external_backend.is_some()
++                    || plugin
++                        .encrypted(&body, &query, resource_path, request.method())
++                        .await?
+                 {
+                     let public_key = core.token_verifier.extract_tee_public_key(claims)?;
+ 
+diff --git a/kbs/src/config.rs b/kbs/src/config.rs
+index 8fd0ada..2aefd9b 100644
+--- a/kbs/src/config.rs
++++ b/kbs/src/config.rs
+@@ -11,6 +11,7 @@ use config::{Config, File};
+ use const_format::concatcp;
+ use key_value_storage::{KeyValueStorageType, StorageBackendConfig};
+ use serde::Deserialize;
++use std::collections::BTreeMap;
+ use std::net::SocketAddr;
+ use std::path::{Path, PathBuf};
+ use strum::AsRefStr;
+@@ -176,6 +177,11 @@ pub struct KbsConfig {
+ 
+     #[serde(default)]
+     pub plugins: Vec<PluginsConfig>,
++
++    /// External backend by repository and resource type. The original
++    /// resource endpoint still performs attestation, policy and encryption.
++    #[serde(default)]
++    pub external_resource_routes: BTreeMap<String, BTreeMap<String, String>>,
+ }
+ 
+ /// The commit ref of the config documentation in the Trustee repository
+@@ -393,6 +399,7 @@ mod tests {
+                 redis: None,
+             },
+         },
++        external_resource_routes: Default::default(),
+         session_storage_type: None,
+         plugins: vec![PluginsConfig::Sample(SampleConfig {
+             item: "value1".into(),
+@@ -446,6 +453,7 @@ mod tests {
+                 redis: None,
+             },
+         },
++        external_resource_routes: Default::default(),
+         session_storage_type: None,
+         plugins: Vec::new(),
+     })]
+@@ -498,6 +506,7 @@ mod tests {
+                 redis: None,
+             },
+         },
++        external_resource_routes: Default::default(),
+         session_storage_type: None,
+         plugins: vec![PluginsConfig::Sample(SampleConfig {
+             item: "value1".into(),
+@@ -539,6 +548,7 @@ mod tests {
+                 redis: None,
+             },
+         },
++        external_resource_routes: Default::default(),
+         session_storage_type: Some(KeyValueStorageType::Memory),
+         plugins: Vec::new(),
+     })]
+@@ -583,6 +593,7 @@ mod tests {
+                 redis: None,
+             },
+         },
++        external_resource_routes: Default::default(),
+         session_storage_type: Some(KeyValueStorageType::Memory),
+         plugins: Vec::new(),
+     })]
+@@ -617,6 +628,7 @@ mod tests {
+         },
+         admin: AdminConfig::DenyAll {},
+         storage_backend: StorageBackendConfig::default(),
++        external_resource_routes: Default::default(),
+         session_storage_type: Some(KeyValueStorageType::Memory),
+         plugins: Vec::new(),
+     })]
+@@ -642,6 +654,7 @@ mod tests {
+         },
+         admin: AdminConfig::DenyAll {},
+         storage_backend: StorageBackendConfig::default(),
++        external_resource_routes: Default::default(),
+         session_storage_type: None,
+         plugins: Vec::new(),
+     })]
+@@ -673,6 +686,7 @@ mod tests {
+         },
+         admin: AdminConfig::DenyAll {},
+         storage_backend: StorageBackendConfig::default(),
++        external_resource_routes: Default::default(),
+         session_storage_type: None,
+         plugins: Vec::new(),
+     })]
+@@ -716,6 +730,7 @@ mod tests {
+                 redis: None,
+             },
+         },
++        external_resource_routes: Default::default(),
+         session_storage_type: None,
+         plugins: vec![
+             PluginsConfig::ResourceStorage(RepositoryConfig::KvStorage),

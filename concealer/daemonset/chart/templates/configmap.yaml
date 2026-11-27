@@ -1,0 +1,27 @@
+{{- $trustee := .Values.keyBroker.trustee -}}
+{{- range $field := list "url" "caPEM" "keyRepository" -}}
+{{- $_ := required (printf "keyBroker.trustee.%s is required" $field) (get $trustee $field) -}}
+{{- end -}}
+{{- $_ := required "registry.authority is required" .Values.registry.authority -}}
+{{- $_ := required "registry.policy is required" .Values.registry.policy -}}
+{{- $provider := keys .Values.workerAuthority | first -}}
+{{- $authority := index .Values.workerAuthority $provider -}}
+{{- $fields := list "recoveryKeyURI" "signingPublicKeyPEM" -}}
+{{- if ne $provider "trustee" -}}
+  {{- $fields = concat $fields (list "url" "caPEM" "tokenURI" "transitSignPath" "pkiSignPath") -}}
+{{- end -}}
+{{- range $field := $fields -}}
+  {{- $_ := required (printf "workerAuthority.%s.%s is required" $provider $field) (get $authority $field) -}}
+{{- end -}}
+{{- if .Values.tls.certificatePEM -}}
+  {{- fail "supply the worker CA for the configured worker authority" -}}
+{{- end -}}
+{{- $_ := required "tls.caPEM is required" .Values.tls.caPEM -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "concealer.configName" . }}
+immutable: true
+data:
+  settings.json: |
+    {{ include "concealer.settings" . }}

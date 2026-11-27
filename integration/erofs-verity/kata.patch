@@ -1,0 +1,109 @@
+diff --git a/src/agent/src/storage/confidential.rs b/src/agent/src/storage/confidential.rs
+index 8572bfa84..52fc303f6 100644
+--- a/src/agent/src/storage/confidential.rs
++++ b/src/agent/src/storage/confidential.rs
+@@ -63,2 +63,25 @@ struct Verity {
+
++impl Verity {
++    fn valid(&self, max_blocks: u64) -> bool {
++        self.data_blocks > 0
++            && self.data_blocks < max_blocks
++            && valid_hash(&self.root)
++            && valid_hash(&self.salt)
++    }
++
++    fn mapping_info(&self, no_superblock: bool) -> DmVerityInfo {
++        DmVerityInfo {
++            hashtype: "sha256".into(),
++            hash: self.root.clone(),
++            blocknum: self.data_blocks,
++            blocksize: VERITY_BLOCK_SIZE,
++            hashsize: VERITY_BLOCK_SIZE,
++            offset: self.data_blocks * VERITY_BLOCK_SIZE,
++            salt: Some(self.salt.clone()),
++            hash_type: 1,
++            no_superblock,
++        }
++    }
++}
++
+ #[derive(Deserialize)]
+@@ -77,2 +100,3 @@ pub(super) struct Layer {
+     verity: Verity,
++    erofs_verity: Verity,
+ }
+@@ -409,8 +433,9 @@ impl Layer {
+             self.size.is_multiple_of(VERITY_BLOCK_SIZE)
+-                && self.verity.data_blocks > 0
+-                && self.verity.data_blocks < self.size / VERITY_BLOCK_SIZE
+-                && valid_hash(&self.verity.root)
+-                && valid_hash(&self.verity.salt),
++                && self.verity.valid(self.size / VERITY_BLOCK_SIZE),
+             "invalid confidential layer geometry"
+         );
++        ensure!(
++            self.erofs_verity.valid(self.verity.data_blocks),
++            "invalid inner EROFS verity geometry"
++        );
+         Ok(())
+@@ -455,2 +480,3 @@ pub(crate) struct Mapping {
+     verity: Option<String>,
++    erofs_verity: Option<String>,
+     mounted: Option<PathBuf>,
+@@ -464,2 +490,3 @@ impl Mapping {
+             verity: None,
++            erofs_verity: None,
+             mounted: None,
+@@ -484,2 +511,7 @@ impl Drop for Mapping {
+         }
++        if let Some(verity) = &self.erofs_verity {
++            if let Err(err) = destroy_partition_dmverity_device(verity, &logger) {
++                slog::warn!(logger, "failed to remove EROFS verity device"; "error" => %err);
++            }
++        }
+         if self.opened {
+@@ -538,13 +570,3 @@ pub(super) async fn open_lower(device: &str, layer: &Layer) -> Result<(String, M
+     );
+-    let verity = DmVerityInfo {
+-        hashtype: "sha256".into(),
+-        hash: layer.verity.root.clone(),
+-        blocknum: layer.verity.data_blocks,
+-        blocksize: VERITY_BLOCK_SIZE,
+-        hashsize: VERITY_BLOCK_SIZE,
+-        offset: layer.verity.data_blocks * VERITY_BLOCK_SIZE,
+-        salt: Some(layer.verity.salt.clone()),
+-        hash_type: 1,
+-        no_superblock: true,
+-    };
++    let verity = layer.verity.mapping_info(true);
+     let mut mapping = Mapping::new(mapping_name()?);
+@@ -554,3 +576,3 @@ pub(super) async fn open_lower(device: &str, layer: &Layer) -> Result<(String, M
+     let child_wait = WAIT_PID_LOCKER.clone().lock_owned().await;
+-    tokio::task::spawn_blocking(move || {
++    let mapping = tokio::task::spawn_blocking(move || -> Result<Mapping> {
+         let _child_wait = child_wait;
+@@ -571,3 +593,13 @@ pub(super) async fn open_lower(device: &str, layer: &Layer) -> Result<(String, M
+         mapping.opened = true;
+-        Ok((mapping.path(), mapping))
++        Ok(mapping)
++    })
++    .await??;
++    let inner = layer.erofs_verity.mapping_info(false);
++    // Keep ownership through device creation so RPC cancellation still drops
++    // the completed stack in reverse order.
++    tokio::spawn(async move {
++        let mut mapping = mapping;
++        let verified = create_dmverity_device(&inner, Path::new(&mapping.path())).await?;
++        mapping.erofs_verity = Some(verified.clone());
++        Ok((verified, mapping))
+     })
+@@ -786,6 +819,7 @@ mod tests {
+                 "version": 1, "manifest": manifest, "config": manifest, "layer": manifest,
+-                "blob": manifest, "chain_id": chain_id, "size": 8192,
++                "blob": manifest, "chain_id": chain_id, "size": 16384,
+                 "key_ref": key_ref, "diff_id": diff,
+                 "index": index, "count": 2,
+-                "verity": {"data_blocks": 1, "root": "0".repeat(64), "salt": "1".repeat(64)},
++                "verity": {"data_blocks": 3, "root": "0".repeat(64), "salt": "1".repeat(64)},
++                "erofs_verity": {"data_blocks": 1, "root": "2".repeat(64), "salt": "0".repeat(64)},
+             }))

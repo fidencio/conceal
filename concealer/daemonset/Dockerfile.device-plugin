@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: Apache-2.0
+ARG GO_IMAGE=golang:1.27.4
+FROM ${GO_IMAGE} AS build
+WORKDIR /src
+COPY go.mod go.sum ./
+COPY cmd/concealer-device-plugin/ ./cmd/concealer-device-plugin/
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /concealer-device-plugin ./cmd/concealer-device-plugin
+
+FROM scratch
+COPY --from=build /concealer-device-plugin /concealer-device-plugin
+ENTRYPOINT ["/concealer-device-plugin"]

@@ -1,0 +1,5 @@
+[Unit]
+Description=Concealer
+DefaultDependencies=no
+Requires=concealer-worker.service
+After=concealer-worker.service

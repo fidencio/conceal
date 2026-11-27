@@ -1,0 +1,77 @@
+{{- if .Values.devices.plugin.enabled }}
+{{- $snp := hasKey .Values.tee "snp" }}
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: {{ .Release.Name }}-device-plugin
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: concealer-device-plugin
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  updateStrategy:
+    rollingUpdate:
+      maxSurge: 0
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: concealer-device-plugin
+        app.kubernetes.io/instance: {{ .Release.Name }}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      nodeSelector:
+        {{- toYaml .Values.nodeSelector | nindent 8 }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: device-plugin
+          image: {{ required "devices.plugin.image is required when the device plugin is enabled" .Values.devices.plugin.image | quote }}
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          args:
+            - {{ printf "-resource=%s" .Values.devices.kvmResourceName | quote }}
+            {{- if $snp }}
+            - "-snp"
+            {{- end }}
+          securityContext:
+            runAsUser: 0
+            runAsGroup: 0
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+          volumeMounts:
+            - name: kubelet-device-plugins
+              mountPath: /var/lib/kubelet/device-plugins
+            - name: kvm
+              mountPath: /dev/kvm
+              readOnly: true
+            {{- if $snp }}
+            - name: sev
+              mountPath: /dev/sev
+              readOnly: true
+            {{- end }}
+      volumes:
+        - name: kubelet-device-plugins
+          hostPath:
+            path: /var/lib/kubelet/device-plugins
+            type: Directory
+        - name: kvm
+          hostPath:
+            path: /dev/kvm
+            type: CharDevice
+        {{- if $snp }}
+        - name: sev
+          hostPath:
+            path: /dev/sev
+            type: CharDevice
+        {{- end }}
+{{- end }}

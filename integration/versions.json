@@ -1,0 +1,72 @@
+{
+  "schema_version": 1,
+  "containerd": {
+    "version": "2.3.7",
+    "revision": "6f589cf13dc01a5b493911355427e05b2ff005d7",
+    "api_module": "v1.11.1"
+  },
+  "release_sources": {
+    "kata-containers": {
+      "repository": "https://github.com/fidencio/kata-containers.git",
+      "branch": "topic/conceal",
+      "revision": "7e20943952761ed8e3381db9805ec0dbb4e7aeed"
+    },
+    "guest-components": {
+      "repository": "https://github.com/fidencio/guest-components.git",
+      "branch": "topic/conceal",
+      "revision": "bdfa8a1d3645fb682324a1a121c410c5391ed71b"
+    },
+    "trustee": {
+      "repository": "https://github.com/fidencio/trustee.git",
+      "branch": "topic/conceal",
+      "revision": "a21da74f02f49f052456a2e8d3f2f7644c17418b"
+    },
+    "cri-o": {
+      "repository": "https://github.com/fidencio/cri-o.git",
+      "branch": "topic/conceal",
+      "revision": "51f64012807b2c7114eed11ccf6fd33c07ecb341"
+    }
+  },
+  "sources": {
+    "kata-containers": {
+      "repository": "https://github.com/fidencio/kata-containers.git",
+      "branch": "topic/conceal",
+      "revision": "6587575286b53e9bd8deb3bfaf7ad463d153b0d5",
+      "upstream_base": "3f9057ea2a43408e0ba16e0ca9ba2ae27b869a82"
+    },
+    "cri-o": {
+      "repository": "https://github.com/fidencio/cri-o.git",
+      "branch": "topic/conceal",
+      "revision": "b819143138e3060abf0ae22b67a79a6051bf5629",
+      "upstream_base": "f0cd49b3c8b2a3170af04382c610848efcbbe41f"
+    },
+    "trustee": {
+      "repository": "https://github.com/fidencio/trustee.git",
+      "branch": "topic/conceal",
+      "revision": "4036f7c8cc3e6eae0f01b2e67358f1dad173e8aa",
+      "upstream_base": "21febb9c38a89e7c2de2fb47f4a197c4b5b34bbd"
+    }
+  },
+  "external_trustee": {
+    "trustee": {
+      "repository": "https://github.com/confidential-containers/trustee.git",
+      "revision": "21febb9c38a89e7c2de2fb47f4a197c4b5b34bbd"
+    },
+    "patch": "external-trustee/resource-routing.patch"
+  },
+  "kata_deploy": {
+    "patches": {
+      "kata-containers": "kata-deploy/kata.patch"
+    }
+  },
+  "publisher_verification": {
+    "guest-components": {
+      "repository": "https://github.com/confidential-containers/guest-components.git",
+      "revision": "095f5c040377b7bce2c42a7d133e27c869010dee"
+    },
+    "patches": {
+      "kata-containers": "publisher-verification/kata.patch",
+      "guest-components": "publisher-verification/guest-components.patch"
+    }
+  }
+}

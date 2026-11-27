@@ -1,0 +1,97 @@
+diff --git a/docs/how-to/how-to-use-erofs-snapshotter-with-kata.md b/docs/how-to/how-to-use-erofs-snapshotter-with-kata.md
+index fa8f4049b..6b42d0b08 100644
+--- a/docs/how-to/how-to-use-erofs-snapshotter-with-kata.md
++++ b/docs/how-to/how-to-use-erofs-snapshotter-with-kata.md
+@@ -444,6 +444,8 @@ Use an agent built with `USE_DEVMAPPER=yes`, a kernel with device-mapper,
+ EROFS, OverlayFS, and the necessary encryption support, plus `cryptsetup`
+-and `mkfs.ext4` inside the guest. Provision
+-`/etc/kata-containers/confidential-rootfs.json` with `manifests`, an array
++and `mkfs.ext4` inside the guest. Supply `confidential-rootfs.json` in
++the `[data]` table of the workload's measured InitData TOML. The JSON
++contains `manifests`, an array
+ of authorized `sha256:` manifest digests, and `public_key`, the standard
+ Base64 encoding of the raw 32-byte descriptor verification key.
++Keep this deployment policy out of the guest rootfs.
+
+diff --git a/src/agent/src/initdata.rs b/src/agent/src/initdata.rs
+index eb789d9ec..d27f13088 100644
+--- a/src/agent/src/initdata.rs
++++ b/src/agent/src/initdata.rs
+@@ -11,2 +11,3 @@
+
++use std::sync::OnceLock;
+ #[cfg(feature = "init-data")]
+@@ -29,2 +30,8 @@ const CDH_CONFIG_KEY: &str = "cdh.toml";
+ const POLICY_KEY: &str = "policy.rego";
++const CONFIDENTIAL_ROOTFS_POLICY_KEY: &str = "confidential-rootfs.json";
++static CONFIDENTIAL_ROOTFS_POLICY: OnceLock<String> = OnceLock::new();
++
++pub(crate) fn confidential_rootfs_policy() -> Option<&'static str> {
++    CONFIDENTIAL_ROOTFS_POLICY.get().map(String::as_str)
++}
+
+@@ -175,2 +182,8 @@ pub async fn initialize_initdata(logger: &Logger) -> Result<Option<InitdataRetur
+
++    if let Some(policy) = initdata.get_coco_data(CONFIDENTIAL_ROOTFS_POLICY_KEY) {
++        CONFIDENTIAL_ROOTFS_POLICY
++            .set(policy.clone())
++            .map_err(|_| anyhow::anyhow!("confidential rootfs policy already initialized"))?;
++    }
++
+     debug!(logger, "Initdata digest: {}", STANDARD.encode(&_digest));
+diff --git a/src/agent/src/rpc.rs b/src/agent/src/rpc.rs
+index 4826b8e86..130996265 100644
+--- a/src/agent/src/rpc.rs
++++ b/src/agent/src/rpc.rs
+@@ -296,3 +296,3 @@ impl AgentService {
+         #[cfg(not(feature = "devicemapper"))]
+-        if std::path::Path::new(crate::storage::CONFIDENTIAL_ROOTFS_POLICY).try_exists()?
++        if crate::initdata::confidential_rootfs_policy().is_some()
+             || req
+diff --git a/src/agent/src/storage/confidential.rs b/src/agent/src/storage/confidential.rs
+index 52fc303f6..992ee1088 100644
+--- a/src/agent/src/storage/confidential.rs
++++ b/src/agent/src/storage/confidential.rs
+@@ -29,3 +29,3 @@ use zeroize::Zeroizing;
+
+-use super::{has_confidential_storage_option, CONFIDENTIAL_ROOTFS_POLICY};
++use super::has_confidential_storage_option;
+ const KEY_DIRECTORY: &str = "/etc/kata-containers/confidential-rootfs.keys";
+@@ -104,6 +104,6 @@ pub(super) struct Layer {
+ fn read_policy() -> Result<Option<Policy>> {
+-    match fs::read(CONFIDENTIAL_ROOTFS_POLICY) {
+-        Ok(bytes) => {
++    match crate::initdata::confidential_rootfs_policy() {
++        Some(raw) => {
+             let policy: Policy =
+-                serde_json::from_slice(&bytes).context("read guest rootfs policy")?;
++                serde_json::from_str(raw).context("read rootfs policy from InitData")?;
+             ensure!(
+@@ -124,4 +124,3 @@ fn read_policy() -> Result<Option<Policy>> {
+         }
+-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+-        Err(err) => Err(err).context("open guest rootfs policy"),
++        None => Ok(None),
+     }
+@@ -723,2 +722,12 @@ mod tests {
+
++    #[test]
++    fn confidential_storage_requires_a_policy_in_initdata() {
++        assert!(check_rootfs_policy(&[], None, false).is_ok());
++        let storage = Storage {
++            driver_options: vec![CONFIDENTIAL_UPPER_MOUNT.into()],
++            ..Default::default()
++        };
++        assert!(check_rootfs_policy(&[storage], None, false).is_err());
++    }
++
+     #[test]
+diff --git a/src/agent/src/storage/mod.rs b/src/agent/src/storage/mod.rs
+index e7ee1e691..47e97f2d6 100644
+--- a/src/agent/src/storage/mod.rs
++++ b/src/agent/src/storage/mod.rs
+@@ -52,4 +52,2 @@ pub mod multi_layer_erofs;
+
+-pub(crate) const CONFIDENTIAL_ROOTFS_POLICY: &str = "/etc/kata-containers/confidential-rootfs.json";
+-
+ pub(crate) fn has_confidential_storage_option(storage: &Storage) -> bool {

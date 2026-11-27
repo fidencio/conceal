@@ -1,0 +1,16 @@
+[Unit]
+Description=Concealer attestation provider
+DefaultDependencies=no
+Requires=concealer-network.service sys-kernel-config.mount
+After=concealer-network.service sys-kernel-config.mount
+Before=shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=exec
+RuntimeDirectory=confidential-containers/attestation-agent
+ExecStart=/usr/bin/concealer-init attest
+Restart=on-failure
+StandardOutput=tty
+StandardError=inherit
+TTYPath=/dev/console

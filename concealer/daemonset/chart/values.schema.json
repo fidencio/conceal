@@ -1,0 +1,339 @@
+{
+  "$schema": "https://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "definitions": {
+    "transitAuthority": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "url": {"type": "string"},
+        "caPEM": {"type": "string"},
+        "tokenURI": {"type": "string"},
+        "recoveryKeyURI": {"type": "string"},
+        "transitSignPath": {"type": "string"},
+        "pkiSignPath": {"type": "string"},
+        "signingPublicKeyPEM": {"type": "string"}
+      }
+    }
+  },
+  "properties": {
+    "singleton": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["manageNodeFeatureRule"],
+      "properties": {
+        "manageNodeFeatureRule": {"type": "boolean"}
+      }
+    },
+    "runtimeClassName": {
+      "type": "string",
+      "maxLength": 253,
+      "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$"
+    },
+    "runtimeHandler": {
+      "type": "string",
+      "maxLength": 63,
+      "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
+    },
+    "keyBroker": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "maxProperties": 1,
+      "properties": {
+        "trustee": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "url": {"type": "string"},
+            "caPEM": {"type": "string"},
+            "keyRepository": {"type": "string"},
+            "registryAuthURI": {"type": "string"}
+          }
+        }
+      }
+    },
+    "workerAuthority": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "maxProperties": 1,
+      "properties": {
+        "vault": {"$ref": "#/definitions/transitAuthority"},
+        "openbao": {"$ref": "#/definitions/transitAuthority"},
+        "trustee": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "recoveryKeyURI": {"type": "string"},
+            "signingPublicKeyPEM": {"type": "string"}
+          }
+        }
+      }
+    },
+    "image": {
+      "type": "string",
+      "pattern": "^.+@sha256:[a-f0-9]{64}$"
+    },
+    "boot": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kernelSHA256", "initramfsSHA256", "firmwareSHA256"],
+      "properties": {
+        "kernelSHA256": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+        "initramfsSHA256": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+        "firmwareSHA256": {"type": "string", "pattern": "^[a-f0-9]{64}$"}
+      }
+    },
+    "imagePullPolicy": {
+      "enum": [
+        "Always",
+        "IfNotPresent",
+        "Never"
+      ]
+    },
+    "nodeSelector": {
+      "type": "object",
+      "required": [
+        "kubernetes.io/arch"
+      ],
+      "properties": {
+        "kubernetes.io/arch": {
+          "const": "amd64"
+        }
+      },
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "devices": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kvmResourceName", "plugin", "supplementalGroups"],
+      "properties": {
+        "kvmResourceName": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9.-]*/[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$"
+        },
+        "plugin": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["enabled", "image"],
+          "properties": {
+            "enabled": {"type": "boolean"},
+            "image": {"type": "string"}
+          }
+        },
+        "supplementalGroups": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {"type": "integer", "minimum": 1, "maximum": 4294967294}
+        }
+      }
+    },
+    "proxy": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "httpProxy": {
+          "type": "string",
+          "pattern": "^(https?://[a-zA-Z0-9.:\\[\\]-]+/?)?$"
+        },
+        "httpsProxy": {
+          "type": "string",
+          "pattern": "^(https?://[a-zA-Z0-9.:\\[\\]-]+/?)?$"
+        },
+        "noProxy": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "startup": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "failureThreshold",
+        "scratchTimeoutSeconds"
+      ],
+      "properties": {
+        "failureThreshold": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "scratchTimeoutSeconds": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "vm": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "cpus",
+        "memoryMiB",
+        "scratchSize",
+        "port",
+        "hostPort",
+        "kernelArgs"
+      ],
+      "properties": {
+        "cpus": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "memoryMiB": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "scratchSize": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]*[MG]$"
+        },
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "hostPort": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "kernelArgs": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "tee": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "maxProperties": 1,
+      "properties": {
+        "tdx": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "qgsDirectory",
+            "resourceName"
+          ],
+          "properties": {
+            "resourceName": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9.-]*/[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$"
+            },
+            "qgsDirectory": {
+              "type": "string",
+              "pattern": "^/[^/].*"
+            }
+          }
+        },
+        "snp": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["resourceName", "cbitpos", "reducedPhysBits"],
+          "properties": {
+            "resourceName": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9.-]*/[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$"
+            },
+            "cbitpos": {"type": "integer", "minimum": 32, "maximum": 63},
+            "reducedPhysBits": {"type": "integer", "minimum": 0, "maximum": 63}
+          }
+        }
+      }
+    },
+    "worker": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["maxConcurrentPreparations", "maxConcurrentResolutions", "maxLayerBytes", "authorization"],
+      "properties": {
+        "maxConcurrentPreparations": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 128
+        },
+        "maxConcurrentResolutions": {"type": "integer", "minimum": 1, "maximum": 128},
+        "maxLayerBytes": {"type": "integer", "minimum": 1},
+        "authorization": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["clientCAPEM", "grants"],
+          "properties": {
+            "clientCAPEM": {"type": "string", "minLength": 1},
+            "grants": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["clientSPKISHA256", "repository", "digests"],
+                "properties": {
+                  "clientSPKISHA256": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+                  "repository": {"type": "string", "minLength": 1},
+                  "digests": {
+                    "type": "array",
+                    "minItems": 1,
+                    "uniqueItems": true,
+                    "items": {"type": "string", "pattern": "^sha256:[a-f0-9]{64}$"}
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "network": {
+      "type": "object",
+      "properties": {
+        "ipv6": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "subnet": {
+              "type": "string",
+              "minLength": 1
+            },
+            "gateway": {
+              "type": "string",
+              "minLength": 1
+            },
+            "address": {
+              "type": "string",
+              "minLength": 1
+            },
+            "dns": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "anyOf": [
+            {
+              "maxProperties": 0
+            },
+            {
+              "required": [
+                "subnet",
+                "gateway",
+                "address",
+                "dns"
+              ]
+            }
+          ]
+        }
+      }
+    }
+  },
+  "required": [
+    "tee",
+    "runtimeClassName",
+    "runtimeHandler"
+  ]
+}

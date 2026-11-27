@@ -1,0 +1,11 @@
+[Unit]
+Description=Concealer network
+DefaultDependencies=no
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/concealer-init network
+StandardOutput=tty
+StandardError=inherit
+TTYPath=/dev/console

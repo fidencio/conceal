@@ -1,0 +1,15 @@
+[Unit]
+Description=Concealer authenticated scratch
+DefaultDependencies=no
+Before=shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+TimeoutStartSec=15min
+ExecStart=/usr/bin/concealer-init open-scratch
+ExecStop=/usr/bin/concealer-init close-scratch
+StandardOutput=tty
+StandardError=inherit
+TTYPath=/dev/console

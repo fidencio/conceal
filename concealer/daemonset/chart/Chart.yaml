@@ -1,0 +1,5 @@
+apiVersion: v2
+name: concealer
+description: Node-local Conceal layer sealing in a confidential VM
+type: application
+version: 0.0.0

@@ -1,0 +1,253 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="2840" height="3040" viewBox="0 0 2840 3040" role="img">
+  <title>Kata Containers guest pull vs. Conceal</title>
+  <desc>Two aligned call sequences show how image work moves from Kata Containers startup into CRI PullImage.</desc>
+  <defs>
+    <marker id="side-by-side-flow-a-node" viewBox="0 0 10 10" markerWidth="9" markerHeight="9" refX="9" refY="5" orient="auto-start-reverse">
+      <path fill="#57358F" d="M0 0 L10 5 L0 10 Z" />
+    </marker>
+    <marker id="side-by-side-flow-a-guest" viewBox="0 0 10 10" markerWidth="9" markerHeight="9" refX="9" refY="5" orient="auto-start-reverse">
+      <path fill="#8B2359" d="M0 0 L10 5 L0 10 Z" />
+    </marker>
+    <marker id="side-by-side-flow-a-service" viewBox="0 0 10 10" markerWidth="9" markerHeight="9" refX="9" refY="5" orient="auto-start-reverse">
+      <path fill="#473267" d="M0 0 L10 5 L0 10 Z" />
+    </marker>
+    <marker id="side-by-side-flow-a-warn" viewBox="0 0 10 10" markerWidth="9" markerHeight="9" refX="9" refY="5" orient="auto-start-reverse">
+      <path fill="#8F253F" d="M0 0 L10 5 L0 10 Z" />
+    </marker>
+    <marker id="side-by-side-flow-a-neutral" viewBox="0 0 10 10" markerWidth="9" markerHeight="9" refX="9" refY="5" orient="auto-start-reverse">
+      <path fill="#5A4478" d="M0 0 L10 5 L0 10 Z" />
+    </marker>
+  </defs>
+  <rect x="0" y="0" width="2840" height="3040" rx="0" fill="#F9F4FF" stroke="none" stroke-width="1.5" />
+  <rect x="0" y="0" width="2840" height="173" rx="0" fill="#211644" stroke="none" stroke-width="1.5" />
+  <rect x="0" y="0" width="16" height="173" rx="0" fill="#F91F89" stroke="none" stroke-width="1.5" />
+  <text x="62" y="40" font-family="Helvetica Neue, Arial, sans-serif" font-size="20" font-weight="700" text-anchor="start" fill="#FF83C6">CONCEAL   /   GUEST PULL COMPARISON</text>
+  <text x="60" y="105" font-family="Helvetica Neue, Arial, sans-serif" font-size="54" font-weight="760" text-anchor="start" fill="#FFFFFF">Kata Containers guest pull vs. Conceal</text>
+  <text x="62" y="144" font-family="Helvetica Neue, Arial, sans-serif" font-size="24" font-weight="400" text-anchor="start" fill="#F0DEFF">Call sequences for containerd 2.3.7, Kata Containers runtime-rs, and CoCo Trustee</text>
+  <rect x="1455" y="34" width="195" height="37" rx="10" fill="#F2E8FD" stroke="#CFB2F6" stroke-width="1.5" />
+  <text x="1552.5" y="59" font-family="Helvetica Neue, Arial, sans-serif" font-size="19" font-weight="700" text-anchor="middle" fill="#57358F">Node process</text>
+  <rect x="1667" y="34" width="188" height="37" rx="10" fill="#FFEAF7" stroke="#E9ACD1" stroke-width="1.5" />
+  <text x="1761.0" y="59" font-family="Helvetica Neue, Arial, sans-serif" font-size="19" font-weight="700" text-anchor="middle" fill="#8B2359">Guest VM</text>
+  <rect x="1872" y="34" width="208" height="37" rx="10" fill="#EEE9F8" stroke="#C5B6DD" stroke-width="1.5" />
+  <text x="1976.0" y="59" font-family="Helvetica Neue, Arial, sans-serif" font-size="19" font-weight="700" text-anchor="middle" fill="#473267">External service</text>
+  <rect x="2097" y="34" width="163" height="37" rx="10" fill="#FFF0F2" stroke="#F5BAC5" stroke-width="1.5" />
+  <text x="2178.5" y="59" font-family="Helvetica Neue, Arial, sans-serif" font-size="19" font-weight="700" text-anchor="middle" fill="#8F253F">Open gap</text>
+  <rect x="45" y="198" width="1356" height="2482" rx="20" fill="#FFFFFF" stroke="#DCCCF2" stroke-width="1.5" />
+  <rect x="1439" y="198" width="1356" height="2482" rx="20" fill="#FFFFFF" stroke="#DCCCF2" stroke-width="1.5" />
+  <text x="75" y="249" font-family="Helvetica Neue, Arial, sans-serif" font-size="34" font-weight="740" text-anchor="start" fill="#211644">Current Kata Containers / Nydus guest pull</text>
+  <text x="1469" y="249" font-family="Helvetica Neue, Arial, sans-serif" font-size="34" font-weight="740" text-anchor="start" fill="#211644">Conceal</text>
+  <text x="75" y="286" font-family="Helvetica Neue, Arial, sans-serif" font-size="22" font-weight="400" text-anchor="start" fill="#594575">Source layers are fetched and unpacked during guest rootfs setup.</text>
+  <text x="1469" y="286" font-family="Helvetica Neue, Arial, sans-serif" font-size="22" font-weight="400" text-anchor="start" fill="#594575">The preparation VM stages source layers during CRI PullImage.</text>
+  <rect x="76.5" y="311" width="177" height="56" rx="11" fill="#F2E8FD" stroke="#CFB2F6" stroke-width="1.5" />
+  <text x="165" y="347" font-family="Helvetica Neue, Arial, sans-serif" font-size="22" font-weight="740" text-anchor="middle" fill="#57358F">Kubelet</text>
+  <line x1="165" y1="368" x2="165" y2="2630" stroke="#CFB2F6" stroke-width="1.6" stroke-dasharray="5 7" />
+  <rect x="300.5" y="311" width="177" height="56" rx="11" fill="#F2E8FD" stroke="#CFB2F6" stroke-width="1.5" />
+  <text x="389" y="347" font-family="Helvetica Neue, Arial, sans-serif" font-size="22" font-weight="740" text-anchor="middle" fill="#57358F">containerd</text>
+  <line x1="389" y1="368" x2="389" y2="2630" stroke="#CFB2F6" stroke-width="1.6" stroke-dasharray="5 7" />
+  <rect x="524.5" y="311" width="177" height="56" rx="11" fill="#F2E8FD" stroke="#CFB2F6" stroke-width="1.5" />
+  <text x="613" y="347" font-family="Helvetica Neue, Arial, sans-serif" font-size="22" font-weight="740" text-anchor="middle" fill="#57358F">Kata shim</text>
+  <line x1="613" y1="368" x2="613" y2="2630" stroke="#CFB2F6" stroke-width="1.6" stroke-dasharray="5 7" />
+  <rect x="748.5" y="311" width="177" height="56" rx="11" fill="#FFEAF7" stroke="#E9ACD1" stroke-width="1.5" />
+  <text x="837" y="347" font-family="Helvetica Neue, Arial, sans-serif" font-size="22" font-weight="740" text-anchor="middle" fill="#8B2359">Workload VM</text>
+  <line x1="837" y1="368" x2="837" y2="2630" stroke="#E9ACD1" stroke-width="1.6" stroke-dasharray="5 7" />
+  <rect x="972.5" y="311" width="177" height="56" rx="11" fill="#EEE9F8" stroke="#C5B6DD" stroke-width="1.5" />
+  <text x="1061" y="347" font-family="Helvetica Neue, Arial, sans-serif" font-size="22" font-weight="740" text-anchor="middle" fill="#473267">OCI registry</text>
+  <line x1="1061" y1="368" x2="1061" y2="2630" stroke="#C5B6DD" stroke-width="1.6" stroke-dasharray="5 7" />
+  <rect x="1196.5" y="311" width="177" height="56" rx="11" fill="#EEE9F8" stroke="#C5B6DD" stroke-width="1.5" />
+  <text x="1285" y="347" font-family="Helvetica Neue, Arial, sans-serif" font-size="22" font-weight="740" text-anchor="middle" fill="#473267">Trustee KBS</text>
+  <line x1="1285" y1="368" x2="1285" y2="2630" stroke="#C5B6DD" stroke-width="1.6" stroke-dasharray="5 7" />
+  <rect x="1451.5" y="311" width="177" height="56" rx="11" fill="#F2E8FD" stroke="#CFB2F6" stroke-width="1.5" />
+  <text x="1540" y="347" font-family="Helvetica Neue, Arial, sans-serif" font-size="22" font-weight="740" text-anchor="middle" fill="#57358F">Kubelet</text>
+  <line x1="1540" y1="368" x2="1540" y2="2630" stroke="#CFB2F6" stroke-width="1.6" stroke-dasharray="5 7" />
+  <rect x="1644.5" y="311" width="177" height="56" rx="11" fill="#F2E8FD" stroke="#CFB2F6" stroke-width="1.5" />
+  <text x="1733" y="347" font-family="Helvetica Neue, Arial, sans-serif" font-size="22" font-weight="740" text-anchor="middle" fill="#57358F">Wrapper / ctrd</text>
+  <line x1="1733" y1="368" x2="1733" y2="2630" stroke="#CFB2F6" stroke-width="1.6" stroke-dasharray="5 7" />
+  <rect x="1837.5" y="311" width="177" height="56" rx="11" fill="#FFEAF7" stroke="#E9ACD1" stroke-width="1.5" />
+  <text x="1926" y="347" font-family="Helvetica Neue, Arial, sans-serif" font-size="22" font-weight="740" text-anchor="middle" fill="#8B2359">Preparation VM</text>
+  <line x1="1926" y1="368" x2="1926" y2="2630" stroke="#E9ACD1" stroke-width="1.6" stroke-dasharray="5 7" />
+  <rect x="2030.5" y="311" width="177" height="56" rx="11" fill="#EEE9F8" stroke="#C5B6DD" stroke-width="1.5" />
+  <text x="2119" y="347" font-family="Helvetica Neue, Arial, sans-serif" font-size="22" font-weight="740" text-anchor="middle" fill="#473267">OCI registry</text>
+  <line x1="2119" y1="368" x2="2119" y2="2630" stroke="#C5B6DD" stroke-width="1.6" stroke-dasharray="5 7" />
+  <rect x="2223.5" y="311" width="177" height="56" rx="11" fill="#EEE9F8" stroke="#C5B6DD" stroke-width="1.5" />
+  <text x="2312" y="347" font-family="Helvetica Neue, Arial, sans-serif" font-size="22" font-weight="740" text-anchor="middle" fill="#473267">Trustee KBS</text>
+  <line x1="2312" y1="368" x2="2312" y2="2630" stroke="#C5B6DD" stroke-width="1.6" stroke-dasharray="5 7" />
+  <rect x="2416.5" y="311" width="177" height="56" rx="11" fill="#F2E8FD" stroke="#CFB2F6" stroke-width="1.5" />
+  <text x="2505" y="347" font-family="Helvetica Neue, Arial, sans-serif" font-size="22" font-weight="740" text-anchor="middle" fill="#57358F">Kata shim</text>
+  <line x1="2505" y1="368" x2="2505" y2="2630" stroke="#CFB2F6" stroke-width="1.6" stroke-dasharray="5 7" />
+  <rect x="2609.5" y="311" width="177" height="56" rx="11" fill="#FFEAF7" stroke="#E9ACD1" stroke-width="1.5" />
+  <text x="2698" y="347" font-family="Helvetica Neue, Arial, sans-serif" font-size="22" font-weight="740" text-anchor="middle" fill="#8B2359">Workload VM</text>
+  <line x1="2698" y1="368" x2="2698" y2="2630" stroke="#E9ACD1" stroke-width="1.6" stroke-dasharray="5 7" />
+  <rect x="75" y="397" width="1296" height="39" rx="8" fill="#F4EDFC" stroke="#DFD0F4" stroke-width="1.5" />
+  <text x="91" y="423" font-family="Helvetica Neue, Arial, sans-serif" font-size="20" font-weight="700" text-anchor="start" fill="#5A4478">Sandbox and image lookup</text>
+  <rect x="1469" y="397" width="1296" height="39" rx="8" fill="#F4EDFC" stroke="#DFD0F4" stroke-width="1.5" />
+  <text x="1485" y="423" font-family="Helvetica Neue, Arial, sans-serif" font-size="20" font-weight="700" text-anchor="start" fill="#5A4478">Sandbox and image lookup</text>
+  <line x1="165" y1="480" x2="389" y2="480" stroke="#57358F" stroke-width="2.15" marker-end="url(#side-by-side-flow-a-node)" />
+  <text x="277.0" y="467" font-family="Helvetica Neue, Arial, sans-serif" font-size="21" font-weight="730" text-anchor="middle" fill="#57358F" stroke="#fff" stroke-width="8" stroke-linejoin="round" paint-order="stroke">RunPodSandbox</text>
+  <text x="277.0" y="504" font-family="Helvetica Neue, Arial, sans-serif" font-size="19" font-weight="400" text-anchor="middle" fill="#32244E" stroke="#fff" stroke-width="8" stroke-linejoin="round" paint-order="stroke">Runtime endpoint</text>
+  <line x1="1540" y1="480" x2="1733" y2="480" stroke="#57358F" stroke-width="2.15" marker-end="url(#side-by-side-flow-a-node)" />
+  <text x="1636.5" y="467" font-family="Helvetica Neue, Arial, sans-serif" font-size="21" font-weight="730" text-anchor="middle" fill="#57358F" stroke="#fff" stroke-width="8" stroke-linejoin="round" paint-order="stroke">RunPodSandbox</text>
+  <text x="1636.5" y="504" font-family="Helvetica Neue, Arial, sans-serif" font-size="19" font-weight="400" text-anchor="middle" fill="#32244E" stroke="#fff" stroke-width="8" stroke-linejoin="round" paint-order="stroke">Runtime endpoint</text>
+  <rect x="565" y="455" width="780" height="42" rx="10" fill="#FFF0F2" stroke="#F5BAC5" stroke-width="1.5" />
+  <text x="579" y="483" font-family="Helvetica Neue, Arial, sans-serif" font-size="19" font-weight="700" text-anchor="start" fill="#8F253F">containerd 2.3 resolves a host pause-image record.</text>
+  <rect x="1949" y="455" width="797" height="42" rx="10" fill="#FFF0F2" stroke="#F5BAC5" stroke-width="1.5" />
+  <text x="1963" y="483" font-family="Helvetica Neue, Arial, sans-serif" font-size="19" font-weight="700" text-anchor="start" fill="#8F253F">Preload the public pause record; Kata uses its guest bundle.</text>
+  <line x1="165" y1="552" x2="389" y2="552" stroke="#57358F" stroke-width="2.15" marker-end="url(#side-by-side-flow-a-node)" />
+  <text x="277.0" y="539" font-family="Helvetica Neue, Arial, sans-serif" font-size="21" font-weight="730" text-anchor="middle" fill="#57358F" stroke="#fff" stroke-width="8" stroke-linejoin="round" paint-order="stroke">ImageStatus</text>
+  <text x="277.0" y="576" font-family="Helvetica Neue, Arial, sans-serif" font-size="19" font-weight="400" text-anchor="middle" fill="#32244E" stroke="#fff" stroke-width="8" stroke-linejoin="round" paint-order="stroke">Policy-dependent lookup</text>
+  <line x1="1540" y1="552" x2="1733" y2="552" stroke="#57358F" stroke-width="2.15" marker-end="url(#side-by-side-flow-a-node)" />
+  <text x="1636.5" y="539" font-family="Helvetica Neue, Arial, sans-serif" font-size="21" font-weight="730" text-anchor="middle" fill="#57358F" stroke="#fff" stroke-width="8" stroke-linejoin="round" paint-order="stroke">ImageStatus</text>
+  <text x="1636.5" y="576" font-family="Helvetica Neue, Arial, sans-serif" font-size="19" font-weight="400" text-anchor="middle" fill="#32244E" stroke="#fff" stroke-width="8" stroke-linejoin="round" paint-order="stroke">Local handler-aware check</text>
+  <rect x="75" y="598" width="1296" height="39" rx="8" fill="#F4EDFC" stroke="#DFD0F4" stroke-width="1.5" />
+  <text x="91" y="624" font-family="Helvetica Neue, Arial, sans-serif" font-size="20" font-weight="700" text-anchor="start" fill="#5A4478">PullImage · image endpoint</text>
+  <rect x="1469" y="598" width="1296" height="39" rx="8" fill="#F4EDFC" stroke="#DFD0F4" stroke-width="1.5" />
+  <text x="1485" y="624" font-family="Helvetica Neue, Arial, sans-serif" font-size="20" font-weight="700" text-anchor="start" fill="#5A4478">PullImage · image endpoint</text>
+  <line x1="165" y1="680" x2="389" y2="680" stroke="#57358F" stroke-width="2.15" marker-end="url(#side-by-side-flow-a-node)" />
+  <text x="277.0" y="667" font-family="Helvetica Neue, Arial, sans-serif" font-size="21" font-weight="730" text-anchor="middle" fill="#57358F" stroke="#fff" stroke-width="8" stroke-linejoin="round" paint-order="stroke">CRI PullImage</text>
+  <text x="277.0" y="704" font-family="Helvetica Neue, Arial, sans-serif" font-size="19" font-weight="400" text-anchor="middle" fill="#32244E" stroke="#fff" stroke-width="8" stroke-linejoin="round" paint-order="stroke">Image ref + optional auth</text>
+  <line x1="1540" y1="680" x2="1733" y2="680" stroke="#57358F" stroke-width="2.15" marker-end="url(#side-by-side-flow-a-node)" />
+  <text x="1636.5" y="667" font-family="Helvetica Neue, Arial, sans-serif" font-size="21" font-weight="730" text-anchor="middle" fill="#57358F" stroke="#fff" stroke-width="8" stroke-linejoin="round" paint-order="stroke">CRI PullImage</text>
+  <text x="1636.5" y="704" font-family="Helvetica Neue, Arial, sans-serif" font-size="19" font-weight="400" text-anchor="middle" fill="#32244E" stroke="#fff" stroke-width="8" stroke-linejoin="round" paint-order="stroke">Image ref + Kata Containers handler</text>
+  <line x1="389" y1="759" x2="1061" y2="759" stroke="#57358F" stroke-width="2.15" marker-end="url(#side-by-side-flow-a-node)" />
+  <text x="725.0" y="746" font-family="Helvetica Neue, Arial, sans-serif" font-size="21" font-weight="730" text-anchor="middle" fill="#57358F" stroke="#fff" stroke-width="8" stroke-linejoin="round" paint-order="stroke">HTTPS · resolve OCI metadata</text>
+  <text x="725.0" y="783" font-family="Helvetica Neue, Arial, sans-serif" font-size="19" font-weight="400" text-anchor="middle" fill="#32244E" stroke="#fff" stroke-width="8" stroke-linejoin="round" paint-order="stroke">containerd / Nydus contacts the source registry</text>
+  <line x1="1733" y1="759" x2="1926" y2="759" stroke="#8B2359" stroke-width="2.15" marker-end="url(#side-by-side-flow-a-guest)" />
+  <text x="1829.5" y="746" font-family="Helvetica Neue, Arial, sans-serif" font-size="21" font-weight="730" text-anchor="middle" fill="#8B2359" stroke="#fff" stroke-width="8" stroke-linejoin="round" paint-order="stroke">HTTPS /resolve</text>
+  <text x="1829.5" y="783" font-family="Helvetica Neue, Arial, sans-serif" font-size="19" font-weight="400" text-anchor="middle" fill="#32244E" stroke="#fff" stroke-width="8" stroke-linejoin="round" paint-order="stroke">Image ref + platform</text>
+  <line x1="1061" y1="836" x2="389" y2="836" stroke="#473267" stroke-width="2.15" marker-end="url(#side-by-side-flow-a-service)" stroke-dasharray="8 6" />
+  <text x="725.0" y="823" font-family="Helvetica Neue, Arial, sans-serif" font-size="21" font-weight="730" text-anchor="middle" fill="#473267" stroke="#fff" stroke-width="8" stroke-linejoin="round" paint-order="stroke">Manifest and config</text>
+  <text x="725.0" y="860" font-family="Helvetica Neue, Arial, sans-serif" font-size="19" font-weight="400" text-anchor="middle" fill="#32244E" stroke="#fff" stroke-width="8" stroke-linejoin="round" paint-order="stroke">Node receives original OCI metadata</text>
+  <line x1="1926" y1="836" x2="2312" y2="836" stroke="#473267" stroke-width="2.15" marker-end="url(#side-by-side-flow-a-service)" />
+  <text x="2119.0" y="823" font-family="Helvetica Neue, Arial, sans-serif" font-size="21" font-weight="730" text-anchor="middle" fill="#473267" stroke="#fff" stroke-width="8" stroke-linejoin="round" paint-order="stroke">HTTPS · attest and get registry auth</text>
+  <text x="2119.0" y="860" font-family="Helvetica Neue, Arial, sans-serif" font-size="19" font-weight="400" text-anchor="middle" fill="#32244E" stroke="#fff" stroke-width="8" stroke-linejoin="round" paint-order="stroke">KBS returns containers-auth.json to guest CDH</text>
+  <line x1="389" y1="913" x2="165" y2="913" stroke="#57358F" stroke-width="2.15" marker-end="url(#side-by-side-flow-a-node)" stroke-dasharray="8 6" />
+  <text x="277.0" y="900" font-family="Helvetica Neue, Arial, sans-serif" font-size="21" font-weight="730" text-anchor="middle" fill="#57358F" stroke="#fff" stroke-width="8" stroke-linejoin="round" paint-order="stroke">PullImage response</text>
+  <text x="277.0" y="937" font-family="Helvetica Neue, Arial, sans-serif" font-size="19" font-weight="400" text-anchor="middle" fill="#32244E" stroke="#fff" stroke-width="8" stroke-linejoin="round" paint-order="stroke">Image reference</text>
+  <line x1="1926" y1="913" x2="2119" y2="913" stroke="#8B2359" stroke-width="2.15" marker-end="url(#side-by-side-flow-a-guest)" />
+  <text x="2022.5" y="900" font-family="Helvetica Neue, Arial, sans-serif" font-size="21" font-weight="730" text-anchor="middle" fill="#8B2359" stroke="#fff" stroke-width="8" stroke-linejoin="round" paint-order="stroke">Inspect metadata</text>
+  <text x="2022.5" y="937" font-family="Helvetica Neue, Arial, sans-serif" font-size="19" font-weight="400" text-anchor="middle" fill="#32244E" stroke="#fff" stroke-width="8" stroke-linejoin="round" paint-order="stroke">Skopeo over HTTPS</text>
+  <rect x="167" y="1004" width="1111" height="221" rx="14" fill="#F4EDFC" stroke="#DFD0F4" stroke-width="1.5" />
+  <rect x="168" y="1018" width="5" height="193" rx="2" fill="#5A4478" stroke="none" stroke-width="1.5" />
+  <text x="189" y="1041" font-family="Helvetica Neue, Arial, sans-serif" font-size="24" font-weight="740" text-anchor="start" fill="#5A4478">The source layer work is still pending</text>
+  <text x="189" y="1076" font-family="Helvetica Neue, Arial, sans-serif" font-size="21" font-weight="400" text-anchor="start" fill="#32244E">containerd has the metadata. The workload VM will fetch source blobs</text>
+  <text x="189" y="1106" font-family="Helvetica Neue, Arial, sans-serif" font-size="21" font-weight="400" text-anchor="start" fill="#32244E">and unpack them after shim Task.Create starts guest rootfs setup.</text>
+  <text x="189" y="1136" font-family="Helvetica Neue, Arial, sans-serif" font-size="21" font-weight="400" text-anchor="start" fill="#32244E">Both columns align at the next CRI stage.</text>
+  <line x1="1926" y1="990" x2="1733" y2="990" stroke="#8B2359" stroke-width="2.15" marker-end="url(#side-by-side-flow-a-guest)" stroke-dasharray="8 6" />
+  <text x="1829.5" y="977" font-family="Helvetica Neue, Arial, sans-serif" font-size="21" font-weight="730" text-anchor="middle" fill="#8B2359" stroke="#fff" stroke-width="8" stroke-linejoin="round" paint-order="stroke">Return OCI metadata</text>
+  <text x="1829.5" y="1014" font-family="Helvetica Neue, Arial, sans-serif" font-size="19" font-weight="400" text-anchor="middle" fill="#32244E" stroke="#fff" stroke-width="8" stroke-linejoin="round" paint-order="stroke">OCI index, manifest, config</text>
+  <text x="1829.5" y="1038" font-family="Helvetica Neue, Arial, sans-serif" font-size="19" font-weight="400" text-anchor="middle" fill="#32244E" stroke="#fff" stroke-width="8" stroke-linejoin="round" paint-order="stroke">DiffIDs and recovery handles</text>
+  <line x1="1733" y1="1091" x2="1926" y2="1091" stroke="#8B2359" stroke-width="2.15" marker-end="url(#side-by-side-flow-a-guest)" />
+  <text x="1829.5" y="1078" font-family="Helvetica Neue, Arial, sans-serif" font-size="21" font-weight="730" text-anchor="middle" fill="#8B2359" stroke="#fff" stroke-width="8" stroke-linejoin="round" paint-order="stroke">POST prepare layer</text>
+  <text x="1829.5" y="1115" font-family="Helvetica Neue, Arial, sans-serif" font-size="19" font-weight="400" text-anchor="middle" fill="#32244E" stroke="#fff" stroke-width="8" stroke-linejoin="round" paint-order="stroke">Pinned IDs and optional</text>
+  <text x="1829.5" y="1139" font-family="Helvetica Neue, Arial, sans-serif" font-size="19" font-weight="400" text-anchor="middle" fill="#32244E" stroke="#fff" stroke-width="8" stroke-linejoin="round" paint-order="stroke">cache recovery record</text>
+  <line x1="1926" y1="1186" x2="2119" y2="1186" stroke="#8B2359" stroke-width="2.15" marker-end="url(#side-by-side-flow-a-guest)" />
+  <text x="2022.5" y="1173" font-family="Helvetica Neue, Arial, sans-serif" font-size="21" font-weight="730" text-anchor="middle" fill="#8B2359" stroke="#fff" stroke-width="8" stroke-linejoin="round" paint-order="stroke">Fetch missing blob</text>
+  <text x="2022.5" y="1210" font-family="Helvetica Neue, Arial, sans-serif" font-size="19" font-weight="400" text-anchor="middle" fill="#32244E" stroke="#fff" stroke-width="8" stroke-linejoin="round" paint-order="stroke">Guest-side registry auth</text>
+  <line x1="1926" y1="1263" x2="2312" y2="1263" stroke="#473267" stroke-width="2.15" marker-end="url(#side-by-side-flow-a-service)" />
+  <text x="2119.0" y="1250" font-family="Helvetica Neue, Arial, sans-serif" font-size="21" font-weight="730" text-anchor="middle" fill="#473267" stroke="#fff" stroke-width="8" stroke-linejoin="round" paint-order="stroke">HTTPS · request source and destination keys</text>
+  <text x="2119.0" y="1287" font-family="Helvetica Neue, Arial, sans-serif" font-size="19" font-weight="400" text-anchor="middle" fill="#32244E" stroke="#fff" stroke-width="8" stroke-linejoin="round" paint-order="stroke">Optional OCI unwrap and scoped EROFS sealing key</text>
+  <rect x="1721" y="1308" width="1037" height="42" rx="10" fill="#FFEAF7" stroke="#E9ACD1" stroke-width="1.5" />
+  <text x="1735" y="1336" font-family="Helvetica Neue, Arial, sans-serif" font-size="19" font-weight="700" text-anchor="start" fill="#8B2359">Verify DiffID → build EROFS → LUKS seal → append verity → sign through Trustee KBS.</text>
+  <line x1="1926" y1="1404" x2="1733" y2="1404" stroke="#8B2359" stroke-width="2.15" marker-end="url(#side-by-side-flow-a-guest)" stroke-dasharray="8 6" />
+  <text x="1829.5" y="1391" font-family="Helvetica Neue, Arial, sans-serif" font-size="21" font-weight="730" text-anchor="middle" fill="#8B2359" stroke="#fff" stroke-width="8" stroke-linejoin="round" paint-order="stroke">Stream sealed layer</text>
+  <text x="1829.5" y="1428" font-family="Helvetica Neue, Arial, sans-serif" font-size="19" font-weight="400" text-anchor="middle" fill="#32244E" stroke="#fff" stroke-width="8" stroke-linejoin="round" paint-order="stroke">Ciphertext + verity tree</text>
+  <text x="1829.5" y="1452" font-family="Helvetica Neue, Arial, sans-serif" font-size="19" font-weight="400" text-anchor="middle" fill="#32244E" stroke="#fff" stroke-width="8" stroke-linejoin="round" paint-order="stroke">Signed descriptor + encrypted recovery record</text>
+  <rect x="1945" y="1381" width="813" height="42" rx="10" fill="#F4EDFC" stroke="#DFD0F4" stroke-width="1.5" />
+  <text x="1959" y="1409" font-family="Helvetica Neue, Arial, sans-serif" font-size="19" font-weight="700" text-anchor="start" fill="#5A4478">Eligible cache reuse returns a descriptor without another blob copy.</text>
+  <rect x="1701" y="1480" width="1057" height="42" rx="10" fill="#F2E8FD" stroke="#CFB2F6" stroke-width="1.5" />
+  <text x="1715" y="1508" font-family="Helvetica Neue, Arial, sans-serif" font-size="19" font-weight="700" text-anchor="start" fill="#57358F">Node verifies the response, commits snapshots and registers OCI metadata locally.</text>
+  <line x1="1733" y1="1561" x2="1540" y2="1561" stroke="#57358F" stroke-width="2.15" marker-end="url(#side-by-side-flow-a-node)" stroke-dasharray="8 6" />
+  <text x="1636.5" y="1548" font-family="Helvetica Neue, Arial, sans-serif" font-size="21" font-weight="730" text-anchor="middle" fill="#57358F" stroke="#fff" stroke-width="8" stroke-linejoin="round" paint-order="stroke">PullImage response</text>
+  <text x="1636.5" y="1585" font-family="Helvetica Neue, Arial, sans-serif" font-size="19" font-weight="400" text-anchor="middle" fill="#32244E" stroke="#fff" stroke-width="8" stroke-linejoin="round" paint-order="stroke">Prepared image ID</text>
+  <rect x="75" y="1609" width="1296" height="39" rx="8" fill="#F4EDFC" stroke="#DFD0F4" stroke-width="1.5" />
+  <text x="91" y="1635" font-family="Helvetica Neue, Arial, sans-serif" font-size="20" font-weight="700" text-anchor="start" fill="#5A4478">CreateContainer · runtime endpoint</text>
+  <rect x="1469" y="1609" width="1296" height="39" rx="8" fill="#F4EDFC" stroke="#DFD0F4" stroke-width="1.5" />
+  <text x="1485" y="1635" font-family="Helvetica Neue, Arial, sans-serif" font-size="20" font-weight="700" text-anchor="start" fill="#5A4478">CreateContainer · runtime endpoint</text>
+  <line x1="165" y1="1690" x2="389" y2="1690" stroke="#57358F" stroke-width="2.15" marker-end="url(#side-by-side-flow-a-node)" />
+  <text x="277.0" y="1677" font-family="Helvetica Neue, Arial, sans-serif" font-size="21" font-weight="730" text-anchor="middle" fill="#57358F" stroke="#fff" stroke-width="8" stroke-linejoin="round" paint-order="stroke">CRI CreateContainer</text>
+  <text x="277.0" y="1714" font-family="Helvetica Neue, Arial, sans-serif" font-size="19" font-weight="400" text-anchor="middle" fill="#32244E" stroke="#fff" stroke-width="8" stroke-linejoin="round" paint-order="stroke">Image + sandbox + config</text>
+  <line x1="389" y1="1767" x2="165" y2="1767" stroke="#57358F" stroke-width="2.15" marker-end="url(#side-by-side-flow-a-node)" stroke-dasharray="8 6" />
+  <text x="277.0" y="1754" font-family="Helvetica Neue, Arial, sans-serif" font-size="21" font-weight="730" text-anchor="middle" fill="#57358F" stroke="#fff" stroke-width="8" stroke-linejoin="round" paint-order="stroke">Create response</text>
+  <text x="277.0" y="1791" font-family="Helvetica Neue, Arial, sans-serif" font-size="19" font-weight="400" text-anchor="middle" fill="#32244E" stroke="#fff" stroke-width="8" stroke-linejoin="round" paint-order="stroke">Local OCI record + ID</text>
+  <line x1="1540" y1="1690" x2="1733" y2="1690" stroke="#57358F" stroke-width="2.15" marker-end="url(#side-by-side-flow-a-node)" />
+  <text x="1636.5" y="1677" font-family="Helvetica Neue, Arial, sans-serif" font-size="21" font-weight="730" text-anchor="middle" fill="#57358F" stroke="#fff" stroke-width="8" stroke-linejoin="round" paint-order="stroke">CRI CreateContainer</text>
+  <text x="1636.5" y="1714" font-family="Helvetica Neue, Arial, sans-serif" font-size="19" font-weight="400" text-anchor="middle" fill="#32244E" stroke="#fff" stroke-width="8" stroke-linejoin="round" paint-order="stroke">Image + sandbox + config</text>
+  <line x1="1733" y1="1767" x2="1540" y2="1767" stroke="#57358F" stroke-width="2.15" marker-end="url(#side-by-side-flow-a-node)" stroke-dasharray="8 6" />
+  <text x="1636.5" y="1754" font-family="Helvetica Neue, Arial, sans-serif" font-size="21" font-weight="730" text-anchor="middle" fill="#57358F" stroke="#fff" stroke-width="8" stroke-linejoin="round" paint-order="stroke">Create response</text>
+  <text x="1636.5" y="1791" font-family="Helvetica Neue, Arial, sans-serif" font-size="19" font-weight="400" text-anchor="middle" fill="#32244E" stroke="#fff" stroke-width="8" stroke-linejoin="round" paint-order="stroke">Local OCI record + ID</text>
+  <rect x="75" y="1814" width="1296" height="39" rx="8" fill="#F4EDFC" stroke="#DFD0F4" stroke-width="1.5" />
+  <text x="91" y="1840" font-family="Helvetica Neue, Arial, sans-serif" font-size="20" font-weight="700" text-anchor="start" fill="#5A4478">StartContainer · shim Task.Create and guest rootfs setup</text>
+  <rect x="1469" y="1814" width="1296" height="39" rx="8" fill="#F4EDFC" stroke="#DFD0F4" stroke-width="1.5" />
+  <text x="1485" y="1840" font-family="Helvetica Neue, Arial, sans-serif" font-size="20" font-weight="700" text-anchor="start" fill="#5A4478">StartContainer · shim Task.Create and guest rootfs setup</text>
+  <line x1="165" y1="1895" x2="389" y2="1895" stroke="#57358F" stroke-width="2.15" marker-end="url(#side-by-side-flow-a-node)" />
+  <text x="277.0" y="1882" font-family="Helvetica Neue, Arial, sans-serif" font-size="21" font-weight="730" text-anchor="middle" fill="#57358F" stroke="#fff" stroke-width="8" stroke-linejoin="round" paint-order="stroke">CRI StartContainer</text>
+  <text x="277.0" y="1919" font-family="Helvetica Neue, Arial, sans-serif" font-size="19" font-weight="400" text-anchor="middle" fill="#32244E" stroke="#fff" stroke-width="8" stroke-linejoin="round" paint-order="stroke">Pass container ID</text>
+  <line x1="1540" y1="1895" x2="1733" y2="1895" stroke="#57358F" stroke-width="2.15" marker-end="url(#side-by-side-flow-a-node)" />
+  <text x="1636.5" y="1882" font-family="Helvetica Neue, Arial, sans-serif" font-size="21" font-weight="730" text-anchor="middle" fill="#57358F" stroke="#fff" stroke-width="8" stroke-linejoin="round" paint-order="stroke">CRI StartContainer</text>
+  <text x="1636.5" y="1919" font-family="Helvetica Neue, Arial, sans-serif" font-size="19" font-weight="400" text-anchor="middle" fill="#32244E" stroke="#fff" stroke-width="8" stroke-linejoin="round" paint-order="stroke">Pass container ID</text>
+  <line x1="389" y1="1972" x2="613" y2="1972" stroke="#57358F" stroke-width="2.15" marker-end="url(#side-by-side-flow-a-node)" />
+  <text x="501.0" y="1959" font-family="Helvetica Neue, Arial, sans-serif" font-size="21" font-weight="730" text-anchor="middle" fill="#57358F" stroke="#fff" stroke-width="8" stroke-linejoin="round" paint-order="stroke">shim Task.Create</text>
+  <text x="501.0" y="1996" font-family="Helvetica Neue, Arial, sans-serif" font-size="19" font-weight="400" text-anchor="middle" fill="#32244E" stroke="#fff" stroke-width="8" stroke-linejoin="round" paint-order="stroke">OCI bundle + Nydus data</text>
+  <line x1="1733" y1="1972" x2="2505" y2="1972" stroke="#57358F" stroke-width="2.15" marker-end="url(#side-by-side-flow-a-node)" />
+  <text x="2119.0" y="1959" font-family="Helvetica Neue, Arial, sans-serif" font-size="21" font-weight="730" text-anchor="middle" fill="#57358F" stroke="#fff" stroke-width="8" stroke-linejoin="round" paint-order="stroke">shim Task.Create</text>
+  <text x="2119.0" y="1996" font-family="Helvetica Neue, Arial, sans-serif" font-size="19" font-weight="400" text-anchor="middle" fill="#32244E" stroke="#fff" stroke-width="8" stroke-linejoin="round" paint-order="stroke">OCI bundle + sealed local backing</text>
+  <line x1="613" y1="2049" x2="837" y2="2049" stroke="#8B2359" stroke-width="2.15" marker-end="url(#side-by-side-flow-a-guest)" />
+  <text x="725.0" y="2036" font-family="Helvetica Neue, Arial, sans-serif" font-size="21" font-weight="730" text-anchor="middle" fill="#8B2359" stroke="#fff" stroke-width="8" stroke-linejoin="round" paint-order="stroke">Agent Create request</text>
+  <text x="725.0" y="2073" font-family="Helvetica Neue, Arial, sans-serif" font-size="19" font-weight="400" text-anchor="middle" fill="#32244E" stroke="#fff" stroke-width="8" stroke-linejoin="round" paint-order="stroke">image_guest_pull storage</text>
+  <line x1="2505" y1="2049" x2="2698" y2="2049" stroke="#8B2359" stroke-width="2.15" marker-end="url(#side-by-side-flow-a-guest)" />
+  <text x="2601.5" y="2036" font-family="Helvetica Neue, Arial, sans-serif" font-size="21" font-weight="730" text-anchor="middle" fill="#8B2359" stroke="#fff" stroke-width="8" stroke-linejoin="round" paint-order="stroke">Agent Create request</text>
+  <text x="2601.5" y="2073" font-family="Helvetica Neue, Arial, sans-serif" font-size="19" font-weight="400" text-anchor="middle" fill="#32244E" stroke="#fff" stroke-width="8" stroke-linejoin="round" paint-order="stroke">Signed lowers and upper</text>
+  <line x1="837" y1="2126" x2="1285" y2="2126" stroke="#473267" stroke-width="2.15" marker-end="url(#side-by-side-flow-a-service)" />
+  <text x="1061.0" y="2113" font-family="Helvetica Neue, Arial, sans-serif" font-size="21" font-weight="730" text-anchor="middle" fill="#473267" stroke="#fff" stroke-width="8" stroke-linejoin="round" paint-order="stroke">HTTPS · optional source resource requests</text>
+  <text x="1061.0" y="2150" font-family="Helvetica Neue, Arial, sans-serif" font-size="19" font-weight="400" text-anchor="middle" fill="#32244E" stroke="#fff" stroke-width="8" stroke-linejoin="round" paint-order="stroke">CDH may get registry auth or OCI unwrap material</text>
+  <line x1="2698" y1="2126" x2="2312" y2="2126" stroke="#473267" stroke-width="2.15" marker-end="url(#side-by-side-flow-a-service)" />
+  <text x="2505.0" y="2113" font-family="Helvetica Neue, Arial, sans-serif" font-size="21" font-weight="730" text-anchor="middle" fill="#473267" stroke="#fff" stroke-width="8" stroke-linejoin="round" paint-order="stroke">HTTPS · scoped lower keys</text>
+  <text x="2505.0" y="2150" font-family="Helvetica Neue, Arial, sans-serif" font-size="19" font-weight="400" text-anchor="middle" fill="#32244E" stroke="#fff" stroke-width="8" stroke-linejoin="round" paint-order="stroke">After image and layer checks</text>
+  <line x1="837" y1="2203" x2="1061" y2="2203" stroke="#8B2359" stroke-width="2.15" marker-end="url(#side-by-side-flow-a-guest)" />
+  <text x="949.0" y="2190" font-family="Helvetica Neue, Arial, sans-serif" font-size="21" font-weight="730" text-anchor="middle" fill="#8B2359" stroke="#fff" stroke-width="8" stroke-linejoin="round" paint-order="stroke">Fetch source layers</text>
+  <text x="949.0" y="2227" font-family="Helvetica Neue, Arial, sans-serif" font-size="19" font-weight="400" text-anchor="middle" fill="#32244E" stroke="#fff" stroke-width="8" stroke-linejoin="round" paint-order="stroke">HTTPS to source registry</text>
+  <line x1="2312" y1="2203" x2="2698" y2="2203" stroke="#473267" stroke-width="2.15" marker-end="url(#side-by-side-flow-a-service)" stroke-dasharray="8 6" />
+  <text x="2505.0" y="2190" font-family="Helvetica Neue, Arial, sans-serif" font-size="21" font-weight="730" text-anchor="middle" fill="#473267" stroke="#fff" stroke-width="8" stroke-linejoin="round" paint-order="stroke">Return authorized keys</text>
+  <text x="2505.0" y="2227" font-family="Helvetica Neue, Arial, sans-serif" font-size="19" font-weight="400" text-anchor="middle" fill="#32244E" stroke="#fff" stroke-width="8" stroke-linejoin="round" paint-order="stroke">KBS response to workload VM</text>
+  <rect x="534" y="2251" width="811" height="42" rx="10" fill="#FFEAF7" stroke="#E9ACD1" stroke-width="1.5" />
+  <text x="548" y="2279" font-family="Helvetica Neue, Arial, sans-serif" font-size="19" font-weight="700" text-anchor="start" fill="#8B2359">Inside workload VM: CDH / image-rs downloads, unpacks and mounts.</text>
+  <rect x="1785" y="2251" width="973" height="42" rx="10" fill="#FFEAF7" stroke="#E9ACD1" stroke-width="1.5" />
+  <text x="1799" y="2279" font-family="Helvetica Neue, Arial, sans-serif" font-size="19" font-weight="700" text-anchor="start" fill="#8B2359">Inside workload VM: dm-verity → LUKS → EROFS plus encrypted upper.</text>
+  <rect x="75" y="2316" width="1296" height="39" rx="8" fill="#F4EDFC" stroke="#DFD0F4" stroke-width="1.5" />
+  <text x="91" y="2342" font-family="Helvetica Neue, Arial, sans-serif" font-size="20" font-weight="700" text-anchor="start" fill="#5A4478">StartContainer · task start and response</text>
+  <rect x="1469" y="2316" width="1296" height="39" rx="8" fill="#F4EDFC" stroke="#DFD0F4" stroke-width="1.5" />
+  <text x="1485" y="2342" font-family="Helvetica Neue, Arial, sans-serif" font-size="20" font-weight="700" text-anchor="start" fill="#5A4478">StartContainer · task start and response</text>
+  <line x1="389" y1="2396" x2="613" y2="2396" stroke="#57358F" stroke-width="2.15" marker-end="url(#side-by-side-flow-a-node)" />
+  <text x="501.0" y="2383" font-family="Helvetica Neue, Arial, sans-serif" font-size="21" font-weight="730" text-anchor="middle" fill="#57358F" stroke="#fff" stroke-width="8" stroke-linejoin="round" paint-order="stroke">shim Task.Start</text>
+  <line x1="613" y1="2471" x2="837" y2="2471" stroke="#8B2359" stroke-width="2.15" marker-end="url(#side-by-side-flow-a-guest)" />
+  <text x="725.0" y="2458" font-family="Helvetica Neue, Arial, sans-serif" font-size="21" font-weight="730" text-anchor="middle" fill="#8B2359" stroke="#fff" stroke-width="8" stroke-linejoin="round" paint-order="stroke">Agent Start request</text>
+  <text x="725.0" y="2495" font-family="Helvetica Neue, Arial, sans-serif" font-size="19" font-weight="400" text-anchor="middle" fill="#32244E" stroke="#fff" stroke-width="8" stroke-linejoin="round" paint-order="stroke">Start workload process</text>
+  <line x1="389" y1="2546" x2="165" y2="2546" stroke="#57358F" stroke-width="2.15" marker-end="url(#side-by-side-flow-a-node)" stroke-dasharray="8 6" />
+  <text x="277.0" y="2533" font-family="Helvetica Neue, Arial, sans-serif" font-size="21" font-weight="730" text-anchor="middle" fill="#57358F" stroke="#fff" stroke-width="8" stroke-linejoin="round" paint-order="stroke">CRI Start response</text>
+  <text x="277.0" y="2570" font-family="Helvetica Neue, Arial, sans-serif" font-size="19" font-weight="400" text-anchor="middle" fill="#32244E" stroke="#fff" stroke-width="8" stroke-linejoin="round" paint-order="stroke">Workload started</text>
+  <line x1="1733" y1="2396" x2="2505" y2="2396" stroke="#57358F" stroke-width="2.15" marker-end="url(#side-by-side-flow-a-node)" />
+  <text x="2119.0" y="2383" font-family="Helvetica Neue, Arial, sans-serif" font-size="21" font-weight="730" text-anchor="middle" fill="#57358F" stroke="#fff" stroke-width="8" stroke-linejoin="round" paint-order="stroke">shim Task.Start</text>
+  <line x1="2505" y1="2471" x2="2698" y2="2471" stroke="#8B2359" stroke-width="2.15" marker-end="url(#side-by-side-flow-a-guest)" />
+  <text x="2601.5" y="2458" font-family="Helvetica Neue, Arial, sans-serif" font-size="21" font-weight="730" text-anchor="middle" fill="#8B2359" stroke="#fff" stroke-width="8" stroke-linejoin="round" paint-order="stroke">Agent Start request</text>
+  <text x="2601.5" y="2495" font-family="Helvetica Neue, Arial, sans-serif" font-size="19" font-weight="400" text-anchor="middle" fill="#32244E" stroke="#fff" stroke-width="8" stroke-linejoin="round" paint-order="stroke">Start workload process</text>
+  <line x1="1733" y1="2546" x2="1540" y2="2546" stroke="#57358F" stroke-width="2.15" marker-end="url(#side-by-side-flow-a-node)" stroke-dasharray="8 6" />
+  <text x="1636.5" y="2533" font-family="Helvetica Neue, Arial, sans-serif" font-size="21" font-weight="730" text-anchor="middle" fill="#57358F" stroke="#fff" stroke-width="8" stroke-linejoin="round" paint-order="stroke">CRI Start response</text>
+  <text x="1636.5" y="2570" font-family="Helvetica Neue, Arial, sans-serif" font-size="19" font-weight="400" text-anchor="middle" fill="#32244E" stroke="#fff" stroke-width="8" stroke-linejoin="round" paint-order="stroke">Workload started</text>
+  <rect x="560" y="2598" width="785" height="42" rx="10" fill="#F2E8FD" stroke="#CFB2F6" stroke-width="1.5" />
+  <text x="574" y="2626" font-family="Helvetica Neue, Arial, sans-serif" font-size="19" font-weight="700" text-anchor="start" fill="#57358F">The source download is on the workload startup path.</text>
+  <rect x="1918" y="2598" width="840" height="42" rx="10" fill="#FFEAF7" stroke="#E9ACD1" stroke-width="1.5" />
+  <text x="1932" y="2626" font-family="Helvetica Neue, Arial, sans-serif" font-size="19" font-weight="700" text-anchor="start" fill="#8B2359">Startup uses local backing and may contact Trustee for keys.</text>
+  <rect x="45" y="2705" width="2750" height="255" rx="20" fill="#FFFFFF" stroke="#DCCCF2" stroke-width="1.5" />
+  <text x="75" y="2750" font-family="Helvetica Neue, Arial, sans-serif" font-size="33" font-weight="740" text-anchor="start" fill="#211644">What the node receives</text>
+  <text x="75" y="2783" font-family="Helvetica Neue, Arial, sans-serif" font-size="22" font-weight="400" text-anchor="start" fill="#594575">Both paths expose the original OCI metadata. Registry credentials routed through Trustee stay in the guest that requests them.</text>
+  <rect x="75" y="2803" width="1296" height="125" rx="14" fill="#F2E8FD" stroke="#CFB2F6" stroke-width="1.5" />
+  <rect x="76" y="2817" width="5" height="97" rx="2" fill="#57358F" stroke="none" stroke-width="1.5" />
+  <text x="97" y="2840" font-family="Helvetica Neue, Arial, sans-serif" font-size="24" font-weight="740" text-anchor="start" fill="#57358F">Current guest pull</text>
+  <text x="97" y="2875" font-family="Helvetica Neue, Arial, sans-serif" font-size="20" font-weight="400" text-anchor="start" fill="#32244E">Node can see the manifest, config and any registry credentials passed to host CRI.</text>
+  <text x="97" y="2904" font-family="Helvetica Neue, Arial, sans-serif" font-size="20" font-weight="400" text-anchor="start" fill="#32244E">The workload guest fetches source layer bytes.</text>
+  <rect x="1469" y="2803" width="1296" height="125" rx="14" fill="#FFEAF7" stroke="#E9ACD1" stroke-width="1.5" />
+  <rect x="1470" y="2817" width="5" height="97" rx="2" fill="#8B2359" stroke="none" stroke-width="1.5" />
+  <text x="1491" y="2840" font-family="Helvetica Neue, Arial, sans-serif" font-size="24" font-weight="740" text-anchor="start" fill="#8B2359">Conceal</text>
+  <text x="1491" y="2875" font-family="Helvetica Neue, Arial, sans-serif" font-size="20" font-weight="400" text-anchor="start" fill="#32244E">Node receives manifest, config, signed descriptors, sealed layers and encrypted recovery records.</text>
+  <text x="1491" y="2904" font-family="Helvetica Neue, Arial, sans-serif" font-size="20" font-weight="400" text-anchor="start" fill="#32244E">Concealer checks Trustee policy before fetching source layers with guest credentials.</text>
+  <text x="64" y="3014" font-family="Helvetica Neue, Arial, sans-serif" font-size="18" font-weight="550" text-anchor="start" fill="#594575">Shared KBS exchange uses HTTPS. AA submits challenge-bound evidence and the guest public key. KBS authorizes each resource and returns it encrypted to the guest.</text>
+</svg>

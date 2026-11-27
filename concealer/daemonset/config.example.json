@@ -1,0 +1,13 @@
+{
+  "interface": "eth0",
+  "address": "10.0.2.15/24",
+  "gateway": "10.0.2.2",
+  "scratch_device": "/dev/vda",
+  "listen": "10.0.2.15:35802",
+  "registry": "10.0.2.2:35801",
+  "tls_cert": "/etc/concealer/tls.crt",
+  "tls_key": "/etc/concealer/tls.key",
+  "signing_key": "/etc/concealer/signing.key",
+  "seal": "/usr/bin/seal-layer",
+  "fixture_keys": "/run/concealer/keys"
+}
